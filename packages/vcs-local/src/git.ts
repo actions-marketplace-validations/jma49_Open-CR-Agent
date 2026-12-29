@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { OcraError } from "@open-cr-agent/core";
 import { errnoCode } from "@open-cr-agent/core/internal";
 
@@ -49,12 +49,7 @@ export function git(args: readonly string[], options: GitOptions): Promise<strin
         maxBuffer: options.truncateAt ?? MAX_OUTPUT_BYTES,
         timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
         killSignal: "SIGKILL",
-        env: {
-          ...gitEnvironment(process.env),
-          LC_ALL: "C",
-          GIT_OPTIONAL_LOCKS: "0",
-          ...options.env,
-        },
+        env: childEnvironment(options.env),
       },
       (error, stdout, stderr) => {
         if (
@@ -84,6 +79,89 @@ export function git(args: readonly string[], options: GitOptions): Promise<strin
     if (options.input === undefined) child.stdin?.end();
     else child.stdin?.end(options.input);
   });
+}
+
+const STDERR_CHARS = 4_000;
+
+/**
+ * A command's output a line at a time, never held whole. Ends early when
+ * `onLine` returns false, or at a line longer than `maxLineBytes`, which is
+ * not given. Callers may skip long lines and charge every chunk against a
+ * shared output budget, even when none of its lines are delivered.
+ */
+export function gitLines(
+  args: readonly string[],
+  options: Pick<GitOptions, "cwd" | "okExitCodes" | "timeoutMs" | "env"> & {
+    maxLineBytes: number;
+    skipLongLines?: boolean;
+    acceptBytes?: (size: number) => boolean;
+  },
+  onLine: (line: string) => boolean,
+): Promise<"ended" | "stopped" | "line_too_long"> {
+  const okExitCodes = options.okExitCodes ?? [0];
+  const timeoutMs = options.timeoutMs ?? GIT_TIMEOUT_MS;
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, {
+      cwd: options.cwd,
+      env: childEnvironment(options.env),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let cut: "stopped" | "line_too_long" | "timed_out" | undefined;
+    const stop = (reason: NonNullable<typeof cut>) => {
+      cut = reason;
+      child.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => stop("timed_out"), timeoutMs);
+    let pending: Buffer[] = [];
+    let pendingBytes = 0;
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (cut) return;
+      if (options.acceptBytes && !options.acceptBytes(chunk.length)) return stop("stopped");
+      let start = 0;
+      while (!cut) {
+        const end = chunk.indexOf(0x0a, start);
+        if (end < 0) break;
+        if (pendingBytes + end - start > options.maxLineBytes) {
+          if (!options.skipLongLines) stop("line_too_long");
+        } else {
+          const line = pendingBytes
+            ? Buffer.concat([...pending, chunk.subarray(start, end)]).toString("utf8")
+            : chunk.toString("utf8", start, end);
+          if (!onLine(line)) stop("stopped");
+        }
+        pending = [];
+        pendingBytes = 0;
+        start = end + 1;
+      }
+      if (cut || start === chunk.length) return;
+      pendingBytes += chunk.length - start;
+      if (pendingBytes <= options.maxLineBytes) pending.push(chunk.subarray(start));
+      else if (options.skipLongLines) pending = [];
+      else stop("line_too_long");
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_CHARS);
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (exitCode) => {
+      clearTimeout(timer);
+      if (cut === "timed_out") {
+        reject(new GitError(args, undefined, `timed out after ${Math.round(timeoutMs / 1000)}s`));
+      } else if (cut) resolve(cut);
+      else if (exitCode !== null && okExitCodes.includes(exitCode)) resolve("ended");
+      else reject(new GitError(args, exitCode ?? undefined, stderr));
+    });
+  });
+}
+
+export function childEnvironment(
+  extra: Readonly<Record<string, string>> = {},
+): Record<string, string> {
+  return { ...gitEnvironment(process.env), LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0", ...extra };
 }
 
 // git and what it starts (ssh, credential helpers, proxies) see only what
@@ -129,11 +207,17 @@ export function gitEnvironment(
   );
 }
 
-// Only a fetch reaches a remote, so only a fetch gets what credential
-// helpers read from the environment: gh's and glab's tokens and Git
+// Only a fetch and the push of a merge (ADR-0079) reach a remote, so only
+// they get what credential helpers read from the environment: gh's and glab's tokens and Git
 // Credential Manager's settings.
 const CREDENTIAL_PREFIXES = ["GH_", "GLAB_", "GITLAB_", "GCM_"];
 const CREDENTIAL_NAMES = new Set(["GITHUB_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]);
+
+// What a git call that reaches a remote adds to its environment: the
+// credentials, and no prompt that could block a non-interactive run.
+export function remoteEnvironment(): Record<string, string> {
+  return { ...credentialEnvironment(process.env), GIT_TERMINAL_PROMPT: "0" };
+}
 
 export function credentialEnvironment(
   env: Readonly<Record<string, string | undefined>>,
@@ -162,18 +246,31 @@ function pick(
 // has no --attr-source; there the work tree's apply, and the review warns
 // about text files it excluded as binary.
 const ATTR_SOURCE_SINCE = [2, 41] as const;
-let attrSource: Promise<boolean> | undefined;
+const BATCH_COMMAND_SINCE = [2, 36] as const;
+let version: Promise<string> | undefined;
+
+function gitVersion(root: string): Promise<string> {
+  version ??= git(["version"], { cwd: root }).catch(() => "");
+  return version;
+}
 
 export async function attributesFrom(root: string, commit: string): Promise<string[]> {
-  attrSource ??= git(["version"], { cwd: root }).then(supportsAttrSource, () => false);
-  return (await attrSource) ? [`--attr-source=${commit}`] : [];
+  return supportsAttrSource(await gitVersion(root)) ? [`--attr-source=${commit}`] : [];
 }
 
 export function supportsAttrSource(version: string): boolean {
+  return versionAtLeast(version, ATTR_SOURCE_SINCE);
+}
+
+/** Whether git has `cat-file --batch-command`. */
+export async function hasBatchCommand(root: string): Promise<boolean> {
+  return versionAtLeast(await gitVersion(root), BATCH_COMMAND_SINCE);
+}
+
+function versionAtLeast(version: string, [sinceMajor, sinceMinor]: readonly [number, number]) {
   const match = /(\d+)\.(\d+)/.exec(version);
   if (!match) return false;
   const [major, minor] = [Number(match[1]), Number(match[2])];
-  const [sinceMajor, sinceMinor] = ATTR_SOURCE_SINCE;
   return major > sinceMajor || (major === sinceMajor && minor >= sinceMinor);
 }
 

@@ -18,10 +18,27 @@ const mergeRequestSchema = z.object({
   web_url: z.string(),
   source_project_id: z.number(),
   target_project_id: z.number(),
+  source_branch: z.string(),
   // Null while GitLab is still preparing the diff of a new merge request.
   diff_refs: z.object({ base_sha: sha, start_sha: sha, head_sha: sha }).nullable(),
 });
 export type MergeRequest = z.infer<typeof mergeRequestSchema>;
+
+const issueSchema = z.object({
+  iid: z.number(),
+  project_id: z.number(),
+  title: z.string(),
+  description: z
+    .string()
+    .nullable()
+    .transform((d) => d ?? ""),
+  state: z.enum(["opened", "closed"]),
+  labels: z.array(z.string()),
+  web_url: z.string(),
+  // Only on tiers with epics.
+  epic: z.object({ iid: z.number(), title: z.string() }).nullish(),
+});
+export type Issue = z.infer<typeof issueSchema>;
 
 const noteSchema = z.object({
   id: z.number(),
@@ -33,6 +50,12 @@ const noteSchema = z.object({
   resolvable: z.boolean().optional(),
   resolved: z.boolean().optional(),
   resolved_by: user.nullable().optional(),
+  // On a line of the diff: the file and the new side's line, unset on a
+  // removed line.
+  position: z
+    .object({ new_path: z.string(), new_line: z.number().nullable().optional() })
+    .nullable()
+    .optional(),
 });
 export type Note = z.infer<typeof noteSchema>;
 
@@ -135,6 +158,11 @@ export class GitLabApi {
     };
   }
 
+  // The instance's host name, as its noreply addresses end.
+  get host(): string {
+    return new URL(this.baseUrl).hostname;
+  }
+
   async currentUser(): Promise<{ id: number; username: string }> {
     return user.parse(
       await sendWithRetry(this.api, { method: "GET", url: `${this.baseUrl}/user`, path: "/user" }),
@@ -160,6 +188,23 @@ export class GitLabApi {
     return mergeRequestSchema.parse(await this.request("GET", `/merge_requests/${iid}`));
   }
 
+  // The issues the merge request closes when it merges, in GitLab's order.
+  async closesIssues(iid: number): Promise<Issue[]> {
+    return z
+      .array(issueSchema)
+      .parse(await this.request("GET", `/merge_requests/${iid}/closes_issues?per_page=10`));
+  }
+
+  // The project's issue, or undefined when it has none by that number.
+  async getIssue(iid: number): Promise<Issue | undefined> {
+    try {
+      return issueSchema.parse(await this.request("GET", `/issues/${iid}`));
+    } catch (error) {
+      if (error instanceof GitLabApiError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
   async listNotes(iid: number): Promise<Note[]> {
     return this.pages(
       `/merge_requests/${iid}/notes?sort=asc&order_by=created_at`,
@@ -182,6 +227,14 @@ export class GitLabApi {
 
   async createDiscussion(iid: number, body: string, position: Position): Promise<void> {
     await this.request("POST", `/merge_requests/${iid}/discussions`, { body, position });
+  }
+
+  async replyToDiscussion(iid: number, discussionId: string, body: string): Promise<void> {
+    await this.request(
+      "POST",
+      `/merge_requests/${iid}/discussions/${encodeURIComponent(discussionId)}/notes`,
+      { body },
+    );
   }
 
   async resolveDiscussion(iid: number, discussionId: string): Promise<void> {
@@ -278,9 +331,19 @@ export class GitLabApi {
     return result.data;
   }
 
-  private request(method: string, path: string, body?: unknown): Promise<unknown> {
+  // The end of a text answer, a job's log.
+  async tail(path: string, tailBytes: number): Promise<string> {
+    return String(await this.request("GET", path, undefined, { tailBytes }));
+  }
+
+  request(
+    method: string,
+    path: string,
+    body?: unknown,
+    tail: { tailBytes?: number } = {},
+  ): Promise<unknown> {
     const project = encodeURIComponent(String(this.project));
     const url = `${this.baseUrl}/projects/${project}${path}`;
-    return sendWithRetry(this.api, { method, url, path, body });
+    return sendWithRetry(this.api, { method, url, path, body, ...tail });
   }
 }

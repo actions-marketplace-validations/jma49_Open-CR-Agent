@@ -1,17 +1,31 @@
-import { errorMessage, isBlocking, OcraError, type ReviewReport } from "@open-cr-agent/core";
+import {
+  type ChangeCommit,
+  type CommitResult,
+  errorMessage,
+  isBlocking,
+  type LinkedTask,
+  type MentionRef,
+  OcraError,
+  type ReviewReport,
+} from "@open-cr-agent/core";
 import {
   type Bot,
   type CodeSource,
   githubSuggestion,
   type History,
   type InlineFinding,
+  type MergeSource,
   type PlatformChangeRequest,
+  type PlatformCheck,
   type PlatformComment,
+  type PlatformDiscussion,
   PlatformReview,
   type PlatformThread,
   type PublishedFindings,
   type ReviewPlatform,
 } from "@open-cr-agent/vcs-platform";
+import { checkOutcome, severityCounts, stoppedOutcome } from "@open-cr-agent/vcs-platform/internal";
+import { githubChecks, githubFailingOnBase } from "./checks.js";
 import {
   type GitHubApi,
   GitHubApiError,
@@ -19,6 +33,10 @@ import {
   type PullRequest,
   type ReviewComment,
 } from "./client.js";
+import { githubBaseHead, githubCommit, githubPushBranch } from "./commit.js";
+import { githubDiscussion } from "./discussion.js";
+import { ReviewCheck } from "./review-check.js";
+import { githubLinkedTasks } from "./tasks.js";
 
 export interface GitHubPullRequest {
   owner: string;
@@ -34,23 +52,55 @@ export interface GitHubAdapterOptions {
   botLogin: string;
   requestChanges?: boolean;
   history?: History;
+  merge?: MergeSource;
   // The pull request as the diff under review was built from it. Without it
   // the adapter fetches the pull request itself, and a push in between would
   // publish the new head for the old diff.
   snapshot?: PlatformChangeRequest;
+  // The "ocra review" check run to take over, when ocra Cloud queued one.
+  checkRunId?: number;
 }
 
 export const DEFAULT_BOT_LOGIN = "github-actions[bot]";
 
 // A GitHub pull request as ocra's review conversation (vcs-platform).
 export class GitHubAdapter extends PlatformReview {
+  private readonly github: GitHubAdapterOptions;
+  private readonly check: ReviewCheck;
+
   constructor(options: GitHubAdapterOptions) {
     super({
       name: "github",
       platform: new GitHubPlatform(options),
       code: options.code,
       ...(options.history ? { history: options.history } : {}),
+      ...(options.merge ? { merge: options.merge } : {}),
     });
+    this.github = options;
+    this.check = new ReviewCheck(options.api, options.checkRunId);
+  }
+
+  async started(): Promise<{ warnings: string[] }> {
+    const { snapshot, api, pullRequest } = this.github;
+    const headSha = snapshot?.headSha ?? (await api.getPullRequest(pullRequest.number)).head.sha;
+    return { warnings: await this.check.start(headSha) };
+  }
+
+  async stopped(reason: string): Promise<{ warnings: string[] }> {
+    return { warnings: await this.check.finish(stoppedOutcome(reason)) };
+  }
+
+  override async publish(report: ReviewReport): Promise<{ warnings: string[] }> {
+    let published: { warnings: string[] };
+    try {
+      published = await super.publish(report);
+    } catch (error) {
+      await this.check.finish(stoppedOutcome(`Publishing failed: ${errorMessage(error)}`));
+      throw error;
+    }
+    return {
+      warnings: [...published.warnings, ...(await this.check.finish(checkOutcome(report)))],
+    };
   }
 }
 
@@ -118,6 +168,10 @@ class GitHubPlatform implements ReviewPlatform {
     }));
   }
 
+  linkedTasks(): Promise<LinkedTask[]> {
+    return githubLinkedTasks(this.options.api, this.options.pullRequest);
+  }
+
   async publishFindings(
     report: ReviewReport,
     fresh: readonly InlineFinding[],
@@ -134,6 +188,40 @@ class GitHubPlatform implements ReviewPlatform {
 
   resolveThread(id: string): Promise<void> {
     return this.options.api.resolveReviewThread(id);
+  }
+
+  discussion(ref: MentionRef): Promise<PlatformDiscussion | undefined> {
+    return githubDiscussion(this.options.api, this.options.pullRequest.number, ref);
+  }
+
+  async reply(discussion: PlatformDiscussion, body: string): Promise<void> {
+    const { number } = this.options.pullRequest;
+    if (discussion.replyTo === undefined) await this.options.api.createIssueComment(number, body);
+    else await this.options.api.replyToLineComment(number, Number(discussion.replyTo), body);
+  }
+
+  commit(commit: ChangeCommit): Promise<CommitResult> {
+    return githubCommit(this.options.api, this.options.pullRequest, commit);
+  }
+
+  baseHead(): Promise<string> {
+    return githubBaseHead(this.options.api, this.options.pullRequest.number);
+  }
+
+  async pushTarget() {
+    const target = await githubPushBranch(this.options.api, this.options.pullRequest);
+    if ("refused" in target) return target;
+    const name = this.options.botLogin;
+    return { ...target, author: { name, email: await this.options.api.noreplyEmail(name) } };
+  }
+
+  // The sha is the pull request's head as the adapter's own read gave it.
+  checks(sha: string): Promise<PlatformCheck[]> {
+    return githubChecks(this.options.api, encodeURIComponent(sha));
+  }
+
+  failingOnBase(): Promise<string[]> {
+    return githubFailingOnBase(this.options.api, this.options.pullRequest.number);
   }
 
   // With requestChanges on, ocra's "changes requested" follows the verdict:
@@ -208,7 +296,7 @@ class GitHubPlatform implements ReviewPlatform {
     const review = {
       commit_id: (await this.changeRequest()).headSha,
       event: requestChanges ? ("REQUEST_CHANGES" as const) : ("COMMENT" as const),
-      body: `ocra: ${report.findings.length} finding(s); details in the summary comment.`,
+      body: reviewBody(report),
     };
     try {
       await this.options.api.createReview(number, {
@@ -239,8 +327,16 @@ export function pullRequestOf(
     description: pr.body ?? "",
     baseSha: pr.base.sha,
     headSha: pr.head.sha,
+    branch: pr.head.ref,
     ...(pr.user ? { author: pr.user.login } : {}),
   };
+}
+
+// What the pull request's timeline shows above the inline comments.
+function reviewBody(report: ReviewReport): string {
+  const counts = severityCounts(report.findings.filter((f) => !f.lowConfidence));
+  const found = counts.length === 0 ? "review" : counts.join(", ");
+  return `ocra: ${found}. The summary comment has the verdict and what is still open.`;
 }
 
 function reviewComment({ finding, body }: InlineFinding): ReviewComment {

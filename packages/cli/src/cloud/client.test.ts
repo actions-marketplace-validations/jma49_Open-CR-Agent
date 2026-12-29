@@ -1,57 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { errorMessage, isOcraError } from "@open-cr-agent/core";
 import { describe, expect, it } from "vitest";
 import { loginCommand } from "../commands/login.js";
-import { endlessMemory } from "./client.fakes.js";
+import { endlessMemory, machine, NOW, SERVER } from "./client.fakes.js";
 import { CloudClient } from "./client.js";
 import type { Credentials } from "./credentials.js";
-import type { CloudDeps } from "./deps.js";
-
-const SERVER = "https://cloud.test";
-const NOW = 1_000_000;
-
-type Answer = Response | (() => Response);
-
-/** A fake ocra Cloud answering by path, in order when given a list; calls recorded. */
-function machine(routes: Record<string, Answer | Answer[]>, saved?: Partial<Credentials>) {
-  const dir = mkdtempSync(join(tmpdir(), "ocra-session-"));
-  const credentialsPath = join(dir, "ocra", "credentials.json");
-  if (saved) {
-    mkdirSync(join(dir, "ocra"));
-    writeFileSync(
-      credentialsPath,
-      JSON.stringify({
-        server: SERVER,
-        login: "octo",
-        access_token: "ocra_cli_a1",
-        refresh_token: "ocra_ref_r1",
-        expires_at: NOW + 3_600_000,
-        ...saved,
-      }),
-    );
-  }
-  const calls: { path: string; auth: string | null }[] = [];
-  const deps: CloudDeps = {
-    env: { OCRA_CLOUD_URL: SERVER },
-    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(String(input)).pathname;
-      calls.push({ path, auth: new Headers(init?.headers).get("authorization") });
-      let answer = routes[path];
-      if (Array.isArray(answer)) answer = answer.length > 1 ? answer.shift() : answer[0];
-      if (!answer) return new Response("{}", { status: 404 });
-      return typeof answer === "function" ? answer() : answer.clone();
-    }) as typeof fetch,
-    now: () => NOW,
-    sleep: async () => {},
-    openBrowser: () => {},
-    credentialsPath,
-    clientName: "t",
-  };
-  const saved_ = () => JSON.parse(readFileSync(credentialsPath, "utf8")) as Credentials;
-  return { deps, calls, saved: saved_, credentialsPath };
-}
 
 /**
  * Another process in the middle of refreshing the saved session: it holds
@@ -259,6 +212,26 @@ describe("an answer that is not one", () => {
     const error = await new CloudClient(m.deps).preferences().catch((e: unknown) => e);
     expect(isOcraError(error, "CLOUD_API_FAILED")).toBe(true);
     expect(errorMessage(error)).toBe("fetch failed");
+  });
+
+  it("names why it could not be sent, and how to trust a server's own certificate authority", async () => {
+    const failing = (code: string, message: string) => () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error(message), { code }) });
+    };
+    const reason = async (fail: () => never) => {
+      const m = machine({ "/api/preferences": fail }, {});
+      return errorMessage(await new CloudClient(m.deps).preferences().catch((e: unknown) => e));
+    };
+    expect(await reason(failing("ENOTFOUND", "getaddrinfo ENOTFOUND ocra.test"))).toBe(
+      "fetch failed: getaddrinfo ENOTFOUND ocra.test",
+    );
+    expect(
+      await reason(
+        failing("UNABLE_TO_VERIFY_LEAF_SIGNATURE", "unable to verify the first certificate"),
+      ),
+    ).toBe(
+      "fetch failed: unable to verify the first certificate (trust the server's certificate authority with NODE_EXTRA_CA_CERTS)",
+    );
   });
 });
 

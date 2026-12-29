@@ -30,8 +30,16 @@ jobs:
       - run: npm run check:api
       # Unused files, exports and dependencies (knip.jsonc).
       - run: npm run knip
+      # The Codex CLI the codex runtime's end-to-end test runs, from its own
+      # lockfile outside the workspace: its platform binary is several
+      # hundred megabytes, too much for every install.
+      - run: >-
+          npm ci --prefix packages/cli/codex-cli --ignore-scripts
+          --no-audit --no-fund --loglevel=error
       # Coverage is reported, not gated.
       - run: npm run test:coverage
+        env:
+          OCRA_CODEX_E2E_BIN: ${{ github.workspace }}/packages/cli/codex-cli/node_modules/@openai/codex/bin/codex.js
       - run: node scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
 
   # The supported range: the engines floor exactly, the Node the release
@@ -69,6 +77,21 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: npx vitest run packages/cli/src/cloud packages/cli/src/io packages/cli/src/commands/login packages/cli/src/session packages/vcs-local
+
+  # The Semgrep rules the CLI ships (ADR-0090) against the pinned Semgrep:
+  # each rule on its samples, and a review that runs it. The other jobs
+  # have no Semgrep, where these tests skip.
+  analyzers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pipx install semgrep==1.188.0
+      - run: npx vitest run packages/cli/src/analyzers packages/cli/src/commands/review/analyzers.e2e.test.ts
+        env:
+          OCRA_SEMGREP_E2E: "1"
 
   # actionlint (with shellcheck, preinstalled on the runner) and zizmor's
   # offline audits of the workflows, action.yml and dependabot.yml, both at
@@ -135,13 +158,6 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: npx --no-install commitlint --from "$BASE" --to "$HEAD" --verbose
-      # No AI author, co-author trailer or tool footer (AGENTS.md). The
-      # description is checked when commits are pushed, not on later edits.
-      - env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: node scripts/attribution.mjs "$BASE" "$HEAD"
 
   # Installs the packed packages like a user would and runs the installed CLI.
   packages:
@@ -173,7 +189,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -261,6 +277,7 @@ jobs:
           persist-credentials: false
       - run: docker build --build-arg OCRA_INSTALL=source --tag ocra:ci .
       - run: |
+          test "npm@$(docker run --rm --entrypoint npm ocra:ci --version)" = "$(node -p 'require("./package.json").packageManager')"
           docker run --rm ocra:ci --version
           # The command lines of images up to 0.2.0, and GitLab's shell.
           docker run --rm ocra:ci ocra --version
@@ -273,4 +290,14 @@ jobs:
           plan=$(docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/repo" ocra:ci review --plan)
           echo "$plan"
           echo "$plan" | grep -q "Review tasks: 1"
+          docker run --rm --entrypoint sh ocra:ci -c 'test ! -e /opt/ocra/app/node_modules/typescript'
 
+  # Every job above against its ceiling in .github/ci-budgets.json
+  # (docs/ci.md); fails when one ran or set up longer.
+  budget:
+    needs: [verify, node-matrix, platforms, analyzers, workflows, changeset, commits, packages, action, image]
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/budget.yml

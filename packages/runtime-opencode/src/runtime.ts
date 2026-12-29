@@ -21,21 +21,30 @@ import {
   type ReviewContext,
   type RuntimeOptions,
   reviewTools,
+  type TaskAttempt,
   type Usage,
+  WRAP_UP_MESSAGE,
+  WRAP_UP_STEPS,
   withoutSecrets,
 } from "@open-cr-agent/core";
 import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2";
 import { resolveOpencodeBinary } from "./binary.js";
+import { endSessionsAtDoneTool } from "./done-tool.js";
 import { AppliedEfforts, type EffortRoutes } from "./effort.js";
 import { setUpEfforts } from "./effort-setup.js";
+import { writeEvalCatalog } from "./eval-catalog.js";
 import {
   DISABLED_BUILTINS,
+  DONE_TOOL,
   HELPER_AGENT,
+  HELPER_AGENT_STEPS,
   MCP_SERVER,
   openCodeConfig,
   openCodeSampling,
   REVIEW_AGENT,
   WITHOUT_SAMPLING,
+  WRAP_UP_AGENT,
+  wrapUpTools,
 } from "./opencode-config.js";
 import { type OpencodeServer, startOpencodeServer } from "./opencode-server.js";
 import { credentialValues, missingCredentials, serverEnv } from "./server-env.js";
@@ -46,7 +55,6 @@ import { createUntimedDispatcher, untimedFetch } from "./transport.js";
 // Sent once to a review agent that stopped before finishing (session-prompt.ts).
 const REVIEW_RESUME = {
   doneTool: REVIEW_TOOLS.taskDone,
-  maxSteps: MAX_AGENT_STEPS,
   message: RESUME_MESSAGE,
 };
 
@@ -63,7 +71,9 @@ interface Infra {
   server: OpencodeServer;
   client: OpencodeClient;
   efforts: EffortRoutes;
+  offlinePricing?: boolean;
   dispatcher: ReturnType<typeof createUntimedDispatcher>;
+  doneTool: AbortController;
 }
 
 export class OpenCodeRuntime implements AgentRuntime {
@@ -117,6 +127,7 @@ export class OpenCodeRuntime implements AgentRuntime {
     this.infra = undefined;
     if (!infra) return;
     process.off("exit", infra.onExit);
+    infra.doneTool.abort();
     await Promise.allSettled([infra.server.close(), infra.tools.close(), infra.dispatcher.close()]);
     await rm(infra.root, { recursive: true, force: true });
   }
@@ -126,7 +137,7 @@ export class OpenCodeRuntime implements AgentRuntime {
     spec: AgentTaskSpec,
     signal: AbortSignal,
     onUsage: (spent: Usage) => void,
-  ): Promise<AttemptOutcome> {
+  ): Promise<TaskAttempt> {
     const infra = await this.start();
     return this.prompt(
       infra,
@@ -137,8 +148,15 @@ export class OpenCodeRuntime implements AgentRuntime {
         system: spec.systemPrompt,
         user: spec.userPrompt,
         tools: DISABLED_BUILTINS,
+        maxSteps: MAX_AGENT_STEPS,
         toolPrefix: `${MCP_SERVER}_`,
         resume: REVIEW_RESUME,
+        wrapUp: {
+          ...this.effortCall(infra, WRAP_UP_AGENT, spec.reviewer, spec.effort, model),
+          tools: wrapUpTools(this.helperTools),
+          maxSteps: WRAP_UP_STEPS,
+          message: WRAP_UP_MESSAGE,
+        },
       },
       signal,
       onUsage,
@@ -166,6 +184,7 @@ export class OpenCodeRuntime implements AgentRuntime {
         system: request.system,
         user: request.user,
         tools: this.helperTools,
+        maxSteps: HELPER_AGENT_STEPS,
         toolPrefix: `${MCP_SERVER}_`,
       },
       signal,
@@ -199,19 +218,20 @@ export class OpenCodeRuntime implements AgentRuntime {
     };
   }
 
-  private prompt(
+  private async prompt(
     infra: Infra,
     input: PromptInput,
     signal: AbortSignal,
     onUsage?: (spent: Usage) => void,
-  ): Promise<AttemptOutcome> {
-    return promptSession(
+  ): Promise<TaskAttempt> {
+    const attempt = await promptSession(
       infra.client.session,
       input,
       `${MCP_SERVER}_${REVIEW_TOOLS.reportFinding}`,
       signal,
-      onUsage ? { onUsage } : {},
-    ).then((outcome) =>
+      { ...(onUsage ? { onUsage } : {}), offlinePricing: infra.offlinePricing === true },
+    );
+    const redacted = (outcome: AttemptOutcome): AttemptOutcome =>
       outcome.error
         ? {
             ...outcome,
@@ -220,8 +240,12 @@ export class OpenCodeRuntime implements AgentRuntime {
               message: withoutSecrets(outcome.error.message, infra.secrets),
             },
           }
-        : outcome,
-    );
+        : outcome;
+    const { wrapUp } = attempt;
+    return {
+      ...redacted(attempt),
+      ...(wrapUp ? { wrapUp: async () => redacted(await wrapUp()) } : {}),
+    };
   }
 
   // The server holds the credentials of the providers it started with; an
@@ -266,11 +290,19 @@ export class OpenCodeRuntime implements AgentRuntime {
     );
     let started: OpencodeServer | undefined;
     try {
+      const env = serverEnv(this.options.env, dirs, providersOf(this.options), custom);
+      const models = chainModels(this.options);
       const server = await startOpencodeServer({
         binary: this.options.binary ?? resolveOpencodeBinary(this.options.env),
         cwd: workspace,
-        env: serverEnv(this.options.env, dirs, providersOf(this.options), custom),
-        config: openCodeConfig(tools, this.helperTools, custom, this.options.sampling),
+        env,
+        config: openCodeConfig(
+          tools,
+          this.helperTools,
+          custom,
+          this.options.sampling,
+          env.OPENCODE_DISABLE_MODELS_FETCH ? models : [],
+        ),
       });
       started = server;
       const dispatcher = createUntimedDispatcher();
@@ -291,14 +323,33 @@ export class OpenCodeRuntime implements AgentRuntime {
       process.on("exit", onExit);
       const secrets = credentialValues(this.options.env, providersOf(this.options), custom);
       const efforts = await setUpEfforts({
-        models: chainModels(this.options),
+        models,
         custom,
         probe: clientFor(probe).config,
         workspace: client.config,
         file: join(dirs.config, "opencode.json"),
         secrets,
       });
-      return { root, tools, server, client, efforts, dispatcher, onExit, secrets };
+      const doneTool = new AbortController();
+      void endSessionsAtDoneTool(client, DONE_TOOL, doneTool.signal);
+      const offline = env.OPENCODE_DISABLE_MODELS_FETCH === "1";
+      const offlinePricing = offline && !custom.openai;
+      const evalCatalog = this.options.env.OCRA_EVAL_OPENCODE_CATALOG_FILE;
+      if (offline && evalCatalog) {
+        await writeEvalCatalog(evalCatalog, client.config, models, offlinePricing).catch(() => {});
+      }
+      return {
+        root,
+        tools,
+        server,
+        client,
+        efforts,
+        offlinePricing,
+        dispatcher,
+        doneTool,
+        onExit,
+        secrets,
+      };
     } catch (error) {
       await Promise.allSettled([tools.close(), started?.close()]);
       await rm(root, { recursive: true, force: true });

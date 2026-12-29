@@ -1,17 +1,20 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { parseArgs } from "node:util";
-import { errorMessage } from "@open-cr-agent/core";
+import { lstat, readFile } from "node:fs/promises";
+import { configSchema } from "@open-cr-agent/cloud-contract";
+import { parseModel } from "@open-cr-agent/core";
 import { findRepositoryRoot } from "@open-cr-agent/vcs-local/internal";
+import { agentChains } from "../config/cli-config.js";
 import { EXIT } from "../io/exit.js";
 import type { Output } from "../io/output.js";
-import { writeRepositoryFile } from "../io/repository-file.js";
+import { parseArgs } from "../io/parse-args.js";
+import { resolveRepositoryFile, writeRepositoryFile } from "../io/repository-file.js";
 import { UsageError } from "../io/usage-error.js";
+import { commandsWorkflowFor } from "./init/commands-workflow.js";
 import { type Choice, chooseProvider, configFor, PRESETS } from "./init/providers.js";
 import { REVIEW_LABEL, type WorkflowKind, workflowFor } from "./init/workflow.js";
 
 const CONFIG_PATH = ".ocra/config.json";
 const WORKFLOW_PATH = ".github/workflows/ocra.yml";
+const COMMANDS_PATH = ".github/workflows/ocra-commands.yml";
 
 export const INIT_USAGE = `Usage: ocra init [--github [--same-repo-only]] [--provider <name>] [--force]
 
@@ -21,11 +24,14 @@ provider whose key is in the environment. Files that exist are kept.
 Options:
   --github           Also write ${WORKFLOW_PATH}: members' pull requests
                      are reviewed on every push, anyone else's when a
-                     maintainer adds the ${REVIEW_LABEL} label
+                     maintainer adds the ${REVIEW_LABEL} label; and
+                     ${COMMANDS_PATH}: "@ocra-cloud review" reviews
+                     a pull request again, other @ocra-cloud mentions are answered
   --same-repo-only   With --github, a pull_request workflow instead: it
                      skips pull requests from forks
   --provider <name>  ${PRESETS.map((p) => p.name).join(", ")}; by default the first key found
-                     of ${PRESETS.map((p) => p.keyEnv).join(", ")}
+                     of ${PRESETS.map((p) => p.keyEnv).join(", ")}. With --github, prefer
+                     a single supported key used by the retained configuration's models.
   --force            Replace the files if they exist
   -h, --help         Show help
 `;
@@ -46,9 +52,14 @@ export async function initCommand(
   if (values["same-repo-only"] && !values.github) {
     throw new UsageError("--same-repo-only goes with --github");
   }
-  const choice = chooseProvider(values.provider, env);
   const root = await findRepositoryRoot(cwd);
   const replace = values.force === true;
+  const retained =
+    values.github && !replace && values.provider === undefined
+      ? await existingConfig(root)
+      : undefined;
+  const preset = PRESETS.find((p) => p.keyEnv === retained?.inferredKey);
+  const choice = chooseProvider(values.provider ?? preset?.name, env);
 
   const config = await writeRepositoryFile(root, CONFIG_PATH, configFor(choice.preset), {
     replace,
@@ -64,42 +75,41 @@ export async function initCommand(
   const existing =
     config === "written"
       ? { direct: choice.preset.runtime === "direct", keys: [keyEnv] }
-      : await existingConfig(join(root, CONFIG_PATH));
-  const workflow = await writeRepositoryFile(
-    root,
-    WORKFLOW_PATH,
-    workflowFor({ kind, keyEnv, direct: existing.direct }),
-    { replace },
-  );
-  if (workflow === "exists") {
-    out.write(kept(WORKFLOW_PATH));
-    return EXIT.ok;
+      : (retained ?? (await existingConfig(root)));
+  const options = { kind, keyEnv, direct: existing.direct };
+  const written: string[] = [];
+  for (const [path, content, scope] of [
+    [WORKFLOW_PATH, workflowFor(options), WORKFLOW_SCOPE[kind]],
+    [COMMANDS_PATH, commandsWorkflowFor(options), COMMANDS_SCOPE],
+  ] as const) {
+    if ((await writeRepositoryFile(root, path, content, { replace })) === "exists") {
+      out.write(kept(path));
+      continue;
+    }
+    out.write(`Wrote ${path}: ${scope}\n`);
+    written.push(path);
   }
-  out.write(`Wrote ${WORKFLOW_PATH}: ${WORKFLOW_SCOPE[kind]}\n`);
+  if (written.length === 0) return EXIT.ok;
   if (!existing.keys.includes(keyEnv)) {
-    out.write(`  It passes ${keyEnv} to the review: check that ${CONFIG_PATH} uses it.\n`);
+    out.write(`  They pass ${keyEnv} to ocra: check that ${CONFIG_PATH} uses it.\n`);
   }
-  out.write(githubNext(kind, keyEnv));
+  out.write(githubNext(kind, keyEnv, written));
   return EXIT.ok;
 }
 
 function parse(argv: string[]) {
-  try {
-    return parseArgs({
-      args: argv,
-      allowPositionals: true,
-      strict: true,
-      options: {
-        github: { type: "boolean" },
-        "same-repo-only": { type: "boolean" },
-        provider: { type: "string" },
-        force: { type: "boolean" },
-        help: { type: "boolean", short: "h" },
-      },
-    });
-  } catch (error) {
-    throw new UsageError(errorMessage(error));
-  }
+  return parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      github: { type: "boolean" },
+      "same-repo-only": { type: "boolean" },
+      provider: { type: "string" },
+      force: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
 }
 
 function configWritten({ preset, found, others }: Choice): string {
@@ -122,7 +132,7 @@ function configWritten({ preset, found, others }: Choice): string {
 const RUNTIME_NAME = { opencode: "OpenCode runtime", direct: "direct runtime" } as const;
 
 const SWITCH_LATER =
-  "OpenCode makes the install about 175 MB; to switch to the 11 MB direct runtime later, see https://github.com/jma49/Open-CR-Agent/blob/main/docs/manual/en/providers.mdx#choosing-the-runtime";
+  "OpenCode makes the install about 175 MB; to switch to the 11 MB direct runtime later, see https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/manual/en/providers.mdx#choosing-the-runtime";
 
 function kept(path: string): string {
   return `Kept ${path}: it exists (--force replaces it).\n`;
@@ -140,7 +150,10 @@ const WORKFLOW_SCOPE: Record<WorkflowKind, string> = {
     "pull requests from this repository's branches are reviewed; those from forks get no secrets and are skipped.",
 };
 
-function githubNext(kind: WorkflowKind, keyEnv: string): string {
+const COMMANDS_SCOPE =
+  "a comment @ocra-cloud review by someone who can write reviews the pull request again, and ocra answers any other @ocra-cloud mention in its thread.";
+
+function githubNext(kind: WorkflowKind, keyEnv: string, written: readonly string[]): string {
   const steps = [
     `Store the key as a repository secret (gh asks for its value):\n       gh secret set ${keyEnv}`,
     ...(kind === "fork-safe"
@@ -148,7 +161,7 @@ function githubNext(kind: WorkflowKind, keyEnv: string): string {
           `Create the label that starts a review of an outside pull request:\n       gh label create ${REVIEW_LABEL} --description "Review this pull request with ocra"`,
         ]
       : []),
-    `Commit ${CONFIG_PATH} and ${WORKFLOW_PATH}, and merge them into the default branch:\n       ocra reads its configuration from a pull request's base branch.`,
+    `Commit ${[CONFIG_PATH, ...written].join(", ")}, and merge them into the default branch:\n       ocra reads its configuration from a pull request's base branch,\n       and GitHub runs comment workflows from the default branch.`,
   ];
   return `\nNext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}\n`;
 }
@@ -157,20 +170,33 @@ function githubNext(kind: WorkflowKind, keyEnv: string): string {
 // runtime, and the variables its endpoints read their keys from. An
 // unreadable one counts as needing OpenCode, the safe side; the review then
 // says what is wrong with the file.
-async function existingConfig(path: string): Promise<{ direct: boolean; keys: string[] }> {
-  let parsed: unknown;
+async function existingConfig(
+  root: string,
+): Promise<{ direct: boolean; keys: string[]; inferredKey?: string }> {
+  const path = await resolveRepositoryFile(root, CONFIG_PATH);
   try {
-    parsed = JSON.parse(await readFile(path, "utf8"));
+    if (!(await lstat(path)).isFile()) return { direct: false, keys: [] };
+    const config = configSchema.parse(JSON.parse(await readFile(path, "utf8")));
+    const models = [...Object.values(config.models), ...Object.values(agentChains(config))].flatMap(
+      (chain) => chain ?? [],
+    );
+    const usedKeys = new Set<string>();
+    let undeclared = false;
+    for (const model of models) {
+      const { providerID } = parseModel(model);
+      if (!Object.hasOwn(config.providers, providerID)) {
+        undeclared = true;
+        continue;
+      }
+      const key = config.providers[providerID]?.apiKeyEnv;
+      if (key !== undefined) usedKeys.add(key);
+    }
+    const keys = [...usedKeys];
+    // A catalog provider or inherited config can require credentials not declared here.
+    const inferredKey =
+      config.extends === undefined && !undeclared && keys.length === 1 ? keys[0] : undefined;
+    return { direct: config.runtime === "direct", keys, ...(inferredKey && { inferredKey }) };
   } catch {
     return { direct: false, keys: [] };
   }
-  if (typeof parsed !== "object" || parsed === null) return { direct: false, keys: [] };
-  const { runtime, providers } = parsed as { runtime?: unknown; providers?: unknown };
-  const keys =
-    typeof providers === "object" && providers !== null
-      ? Object.values(providers).flatMap((p: { apiKeyEnv?: unknown } | null) =>
-          typeof p?.apiKeyEnv === "string" ? [p.apiKeyEnv] : [],
-        )
-      : [];
-  return { direct: runtime === "direct", keys };
 }

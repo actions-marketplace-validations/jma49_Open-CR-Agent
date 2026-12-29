@@ -13,18 +13,28 @@ import {
   MAX_AGENT_STEPS,
   type ModelPrice,
   OcraError,
+  type ProviderModel,
   parseModel,
   proxiedFetch,
+  type RateLimits,
   RESUME_MESSAGE,
   type RuntimeOptions,
+  readTools,
   reviewTools,
+  type TaskAttempt,
   type ToolDefinition,
   type Usage,
+  WRAP_UP_MESSAGE,
+  WRAP_UP_STEPS,
+  WRAP_UP_TOOLS,
 } from "@open-cr-agent/core";
+import { anthropicWire } from "./anthropic.js";
 import { EffortLedger } from "./effort.js";
 import { runLoop } from "./loop.js";
-import type { Endpoint } from "./openai.js";
+import { openaiWire } from "./openai.js";
 import { RECORD_DIR_ENV, recordingFetch } from "./record.js";
+import { SharedStarts } from "./shared-starts.js";
+import type { Endpoint, Wire } from "./wire.js";
 
 export interface DirectRuntimeOptions extends RuntimeOptions {
   // Tests point this at a server of their own; otherwise requests honor the
@@ -33,9 +43,12 @@ export interface DirectRuntimeOptions extends RuntimeOptions {
 }
 
 interface Target {
+  wire: Wire;
+  starts: SharedStarts;
   endpoint: Endpoint;
   model: string;
   price: ModelPrice;
+  contextWindow?: number;
 }
 
 interface Call {
@@ -44,25 +57,33 @@ interface Call {
   model: string;
 }
 
-// Talks to the declared OpenAI-compatible endpoints itself: no OpenCode
-// process, no catalog fetch, no package install, nothing on disk. A model of
+// Talks to the declared endpoints itself, in OpenAI's chat completions or
+// Anthropic's Messages protocol as each declares: no OpenCode process, no
+// catalog fetch, no package install, nothing on disk. A model of
 // a provider that is not declared in configuration is refused, since the
 // runtime knows no other address to send code to.
 export class DirectRuntime implements AgentRuntime {
   readonly name = "direct";
-  // The chat completions protocol takes both settings.
+  readonly toolsets = true;
+  // The chat completions protocol takes both settings; an agent on a
+  // Messages endpoint reports them as not applied.
   readonly sampling: AppliedSampling;
   private readonly chains: ChainRunner;
   private readonly tools: readonly ToolDefinition[];
   private readonly fetch: typeof fetch;
   private readonly efforts: EffortLedger;
+  // Models whose endpoint refused the tools: their later calls start with
+  // the tools as text instead of paying for another refusal (ADR-0070).
+  private readonly toolsAsText = new Set<string>();
+  private readonly starts = new SharedStarts();
 
   private readonly options: DirectRuntimeOptions;
 
   constructor(options: DirectRuntimeOptions) {
     this.options = options;
     this.tools = [...reviewTools, ...options.tools];
-    this.fetch = this.recorded(options.fetch ?? proxiedFetch(options.env));
+    const send = options.fetch ?? proxiedFetch(options.env);
+    this.fetch = this.recorded((input, init) => send(input, { ...init, redirect: "error" }));
     const { temperature, seed } = options.sampling ?? {};
     this.sampling = {
       ...(temperature === undefined ? {} : { temperature }),
@@ -71,7 +92,8 @@ export class DirectRuntime implements AgentRuntime {
     this.efforts = new EffortLedger(this.sampling);
     this.chains = new ChainRunner(options.models, {
       refuse: (chain) => this.unreachable(chain),
-      task: (model, spec, signal, onUsage) => this.attemptTask(model, spec, signal, onUsage),
+      task: (model, spec, signal, onUsage, limits) =>
+        this.attemptTask(model, spec, signal, onUsage, limits),
       complete: (model, request, signal) => this.attemptCompletion(model, request, signal),
     });
   }
@@ -115,19 +137,28 @@ export class DirectRuntime implements AgentRuntime {
     spec: AgentTaskSpec,
     signal: AbortSignal,
     onUsage: (spent: Usage) => void,
-  ): Promise<AttemptOutcome> {
+    limits: RateLimits,
+  ): Promise<TaskAttempt> {
     return runLoop({
       ...this.target(model),
       ...this.call({ agent: spec.reviewer, effort: spec.effort, model }),
       system: spec.systemPrompt,
       user: spec.userPrompt,
-      tools: this.tools,
+      ...(spec.sharedPrefixes ? { shared: spec.sharedPrefixes } : {}),
+      ...(spec.firstAnswerUsuallyFinal ? { firstAnswerUsuallyFinal: true } : {}),
+      tools: spec.toolset ? [...readTools, ...spec.toolset.tools] : this.tools,
       context: spec.context,
       maxSteps: MAX_AGENT_STEPS,
-      resume: RESUME_MESSAGE,
+      resume: spec.toolset?.resume ?? RESUME_MESSAGE,
+      wrapUp: {
+        message: spec.toolset?.wrapUp.message ?? WRAP_UP_MESSAGE,
+        tools: spec.toolset?.wrapUp.tools ?? WRAP_UP_TOOLS,
+        steps: WRAP_UP_STEPS,
+      },
       timeoutMs: spec.timeoutMs,
       signal,
       onUsage,
+      limits,
     });
   }
 
@@ -141,9 +172,12 @@ export class DirectRuntime implements AgentRuntime {
       ...this.call({ agent: request.agent ?? request.tier, effort: request.effort, model }),
       system: request.system,
       user: request.user,
-      tools: [],
+      ...(request.sharedPrefixes ? { shared: request.sharedPrefixes } : {}),
+      // As the task that follows opens, so that it reads what this stores.
+      tools: request.sharedPrefixes ? this.tools : [],
       context: NO_CONTEXT,
       maxSteps: 1,
+      oneRequest: true,
       timeoutMs: request.timeoutMs,
       signal,
     });
@@ -168,26 +202,29 @@ export class DirectRuntime implements AgentRuntime {
   }
 
   // What one attempt sends besides the conversation, and where a refused
-  // effort is recorded.
+  // effort or refused tools are recorded.
   private call({ agent, effort, model }: Call) {
     const { providerID } = parseModel(model);
-    const style = this.options.providers?.[providerID]?.effort;
+    const provider = this.options.providers?.[providerID];
+    const takesSampling = provider?.api !== "anthropic";
     return {
-      params: this.efforts.params(agent, effort, model, style),
+      settings: this.efforts.params(agent, effort, model, takesSampling),
       onEffortRefused: () => this.efforts.refuse(agent, model),
+      textTools: provider?.toolCalls === "text" || this.toolsAsText.has(model),
+      onToolsRefused: () => void this.toolsAsText.add(model),
     };
   }
 
   // A model's provider and price, from the configuration's declaration.
   private declared(
     model: string,
-  ): { provider: CustomProvider; modelID: string; price: ModelPrice } | OcraError {
+  ): { provider: CustomProvider; modelID: string; price: ProviderModel } | OcraError {
     const { providerID, modelID } = parseModel(model);
     const provider = this.options.providers?.[providerID];
     if (!provider) {
       return new OcraError(
         "CONFIG_INVALID",
-        `"${model}" names no provider declared in configuration; the direct runtime reaches only declared OpenAI-compatible endpoints (use the opencode runtime for ${providerID})`,
+        `"${model}" names no provider declared in configuration; the direct runtime reaches only declared endpoints (use the opencode runtime for ${providerID})`,
       );
     }
     const price = provider.models[modelID];
@@ -207,6 +244,8 @@ export class DirectRuntime implements AgentRuntime {
     const { provider, modelID, price } = declared;
     const key = provider.apiKeyEnv ? this.options.env[provider.apiKeyEnv] : undefined;
     return {
+      wire: provider.api === "anthropic" ? anthropicWire : openaiWire(provider.effort),
+      starts: this.starts,
       endpoint: {
         baseUrl: provider.baseUrl,
         ...(key ? { apiKey: key } : {}),
@@ -214,6 +253,7 @@ export class DirectRuntime implements AgentRuntime {
       },
       model: modelID,
       price,
+      ...(price.contextWindow === undefined ? {} : { contextWindow: price.contextWindow }),
     };
   }
 }

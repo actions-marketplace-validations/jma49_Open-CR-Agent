@@ -1,6 +1,6 @@
 {
   "name": "@open-cr-agent/vcs-local",
-  "version": "0.7.0",
+  "version": "0.33.1",
   "description": "Local git adapter for Open-CR-Agent: working tree, ranges and commits",
   "keywords": [
     "code-review",
@@ -10,10 +10,10 @@
   "homepage": "https://ocracloud.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jma49/Open-CR-Agent.git",
+    "url": "git+https://github.com/ocrahq/Open-CR-Agent.git",
     "directory": "packages/vcs-local"
   },
-  "bugs": "https://github.com/jma49/Open-CR-Agent/issues",
+  "bugs": "https://github.com/ocrahq/Open-CR-Agent/issues",
   "engines": {
     "node": ">=22.19"
   },
@@ -37,7 +37,7 @@
     "!dist/**/*.map"
   ],
   "dependencies": {
-    "@open-cr-agent/core": "0.7.0",
+    "@open-cr-agent/core": "0.33.1",
     "zod": "^4.6.6"
   },
   "publishConfig": {

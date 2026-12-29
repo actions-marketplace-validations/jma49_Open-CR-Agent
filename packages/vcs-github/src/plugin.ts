@@ -4,6 +4,7 @@ import {
   codeSourceSchema,
   fetchSchema,
   historySchema,
+  mergeSourceSchema,
   signalSchema,
 } from "@open-cr-agent/vcs-platform";
 import { z } from "zod";
@@ -15,7 +16,7 @@ const optionsSchema = z.object({
   repo: z.string().min(1),
   number: z.number().int().positive(),
   token: z.string().min(1),
-  apiUrl: z.string().url().optional(),
+  apiUrl: z.url().optional(),
   botLogin: z.string().min(1).default(DEFAULT_BOT_LOGIN),
   requestChanges: z.boolean().default(false),
   fetch: fetchSchema.optional(),
@@ -23,6 +24,8 @@ const optionsSchema = z.object({
   code: codeSourceSchema,
   snapshot: changeRequestSchema.optional(),
   history: historySchema.optional(),
+  merge: mergeSourceSchema.optional(),
+  checkRunId: z.number().int().positive().optional(),
 });
 
 export const githubPlugin: OcraPlugin = {
@@ -46,7 +49,9 @@ export const githubPlugin: OcraPlugin = {
         botLogin: options.botLogin,
         requestChanges: options.requestChanges,
         ...(options.history ? { history: options.history } : {}),
+        ...(options.merge ? { merge: options.merge } : {}),
         ...(options.snapshot ? { snapshot: options.snapshot } : {}),
+        ...(options.checkRunId ? { checkRunId: options.checkRunId } : {}),
       });
     });
   },

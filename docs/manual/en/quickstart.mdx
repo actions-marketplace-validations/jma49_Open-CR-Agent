@@ -1,6 +1,7 @@
 ---
 title: Quickstart
 description: Run your first review in five minutes.
+icon: Play
 ---
 
 ## Five-minute setup
@@ -15,9 +16,9 @@ ocra init                            # writes .ocra/config.json and says what it
 ocra review                          # review your uncommitted changes
 ```
 
-For GitHub pull requests, `ocra init --github` also writes `.github/workflows/ocra.yml`, safe for forks, and prints the `gh` commands for the secret and the `ocra-review` label. It never replaces an existing file. See [ocra init](./cli#ocra-init).
+For GitHub pull requests, `ocra init --github` also writes `.github/workflows/ocra.yml`, safe for forks, and `.github/workflows/ocra-commands.yml` for `@ocra-cloud` comments, and prints the `gh` commands for the secret and the `ocra-review` label. It never replaces an existing file. See [ocra init](./cli#ocra-init).
 
-The steps below do the same by hand, with any provider OpenCode supports.
+Generating the comment workflow requires ocra 0.27.0 or later. For a local review without a model key, [use your Codex sign-in](./installation#with-codex). The steps below set up a key-based review by hand.
 
 <Steps>
 
@@ -87,7 +88,6 @@ ocra prints progress, then the verdict and a report by file. Each finding says w
 Review: Working tree changes
 Risk tier: lite · 2 reviewed · 0 failed · 0 excluded
 Verdict: approved with comments
-  1 finding(s): 0 critical, 1 warning, 0 suggestion.
 
 src/list.ts
   warning    L4        lastItems returns n + 1 items [verified] #3f9a1c2e
@@ -103,3 +103,12 @@ The exit code is `1` when verification confirmed a critical finding. Treat it as
 </Step>
 
 </Steps>
+
+## Next steps
+
+<Cards>
+  <Card icon="GitPullRequest" title="Review pull requests on GitHub" href="./github">Run ocra in CI on every pull request.</Card>
+  <Card icon="GitMerge" title="Review merge requests on GitLab" href="./gitlab">The same review on GitLab.com or self-managed.</Card>
+  <Card icon="Cloud" title="Use ocra Cloud" href="./cloud">Reviews, findings and merging in the web console.</Card>
+  <Card icon="ListChecks" title="Add your rules" href="./rules">Tell reviewers what your project expects.</Card>
+</Cards>

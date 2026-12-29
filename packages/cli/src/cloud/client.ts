@@ -4,6 +4,13 @@ import {
   accountSchema,
   type DeviceCode,
   deviceCodeSchema,
+  type FocusRequest,
+  focusAnswerSchema,
+  GRAPH_COMMIT_HEADER,
+  graphReposAnswerSchema,
+  LIVE_EVENTS_PATH,
+  type LiveBatch,
+  liveAnswerSchema,
   memoryAnswerSchema,
   type ProviderEntry,
   preferencesAnswerSchema,
@@ -14,7 +21,7 @@ import {
   tokenAnswerSchema,
   uploadAnswerSchema,
 } from "@open-cr-agent/cloud-contract";
-import { errorMessage, OcraError } from "@open-cr-agent/core";
+import { errorMessage, fetchFailure, OcraError, parseJson } from "@open-cr-agent/core";
 import type { z } from "zod";
 import { readLimited } from "../io/read-limited.js";
 import { VERSION } from "../version.js";
@@ -34,6 +41,8 @@ import { type LockTiming, withFileLock } from "./file-lock.js";
 
 const USER_AGENT = `ocra/${VERSION}`;
 const CLOUD_TIMEOUT_MS = 30_000;
+// A repository's graph runs to tens of megabytes.
+const GRAPH_TIMEOUT_MS = 120_000;
 // Above the longest answer ocra Cloud gives (a repository's 500 remembered
 // findings); a longer one is not an answer to use.
 const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
@@ -227,7 +236,38 @@ export class CloudClient {
       : { kind: "malformed" };
   }
 
+  /** The repositories the account keeps a code graph of, each to be read on its own. */
+  async graphRepos(): Promise<CloudResult<unknown[]>> {
+    const answer = await this.call("/api/graphs/repos", graphReposAnswerSchema);
+    return answer.kind === "ok" ? { kind: "ok", value: answer.value.repos } : answer;
+  }
+
+  /** The newest graph the server built of a repository, as stored, with the commit it describes. */
+  async graph(
+    repoId: string,
+    maxBytes: number,
+  ): Promise<CloudResult<{ commit: string | undefined; text: string }>> {
+    const sent = await this.authorized(`/api/graphs/repos/${encodeURIComponent(repoId)}/graph`, {
+      timeoutMs: GRAPH_TIMEOUT_MS,
+    });
+    if (sent.kind !== "answered") return sent;
+    const { res } = sent;
+    if (!res.ok) return { kind: "status", status: res.status };
+    const text = await readLimited(res, maxBytes);
+    if (text === undefined) return { kind: "malformed" };
+    const commit = res.headers.get(GRAPH_COMMIT_HEADER) ?? undefined;
+    return { kind: "ok", value: { commit, text } };
+  }
+
   /** Sends a review's counts (and shared findings); answers how many findings the server kept. */
+  reviewFocus(body: FocusRequest) {
+    return this.call("/api/reviews/tests/focus", focusAnswerSchema, {
+      method: "POST",
+      body,
+      timeoutMs: 2000,
+    });
+  }
+
   async uploadReview(
     upload: unknown,
   ): Promise<Exclude<CloudResult<{ findings: number }>, { kind: "malformed" }>> {
@@ -242,6 +282,11 @@ export class CloudClient {
       : answer;
   }
 
+  /** Sends a running review's next events (ADR-0056); answers where it can be watched. */
+  liveEvents(batch: LiveBatch): Promise<CloudResult<z.infer<typeof liveAnswerSchema>>> {
+    return this.call(LIVE_EVENTS_PATH, liveAnswerSchema, { method: "POST", body: batch });
+  }
+
   /**
    * A call for the account with the session's token. A 401 for a token this
    * machine still holds live refreshes the session once and retries once.
@@ -250,7 +295,7 @@ export class CloudClient {
   private async call<S extends z.ZodType>(
     path: string,
     schema: S,
-    init: { method?: string; body?: unknown } = {},
+    init: { method?: string; body?: unknown; timeoutMs?: number } = {},
   ): Promise<CloudResult<z.infer<S>>> {
     const sent = await this.authorized(path, init);
     if (sent.kind !== "answered") return sent;
@@ -262,7 +307,7 @@ export class CloudClient {
 
   private async authorized(
     path: string,
-    init: { method?: string; body?: unknown } = {},
+    init: { method?: string; body?: unknown; timeoutMs?: number } = {},
   ): Promise<{ kind: "answered"; res: Response } | CloudSessionLost> {
     let session = await this.session();
     if (session.kind !== "ok") return session;
@@ -321,7 +366,7 @@ export class CloudClient {
 
   private async request(
     url: string,
-    init: { method?: string; body?: unknown; token?: string },
+    init: { method?: string; body?: unknown; token?: string; timeoutMs?: number },
   ): Promise<Response> {
     try {
       return await this.deps.fetch(url, {
@@ -332,10 +377,10 @@ export class CloudClient {
           ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
         },
         ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-        signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS),
+        signal: AbortSignal.timeout(init.timeoutMs ?? CLOUD_TIMEOUT_MS),
       });
     } catch (error) {
-      throw new CloudError(errorMessage(error), { cause: error });
+      throw new CloudError(fetchFailure(error), { cause: error });
     }
   }
 }
@@ -360,12 +405,4 @@ async function answerOf<S extends z.ZodType>(
   if (text === undefined) return undefined;
   const parsed = schema.safeParse(parseJson(text));
   return parsed.success ? parsed.data : undefined;
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
 }

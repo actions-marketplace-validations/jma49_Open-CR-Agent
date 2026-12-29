@@ -6,6 +6,656 @@ Entries come from the changesets in `.changeset/`, one per pull request that cha
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-27
+
+Test suggestions now follow the same changes as the pull request, even when the target branch advances. A test edited on both branches stays out of the suggestions for unchanged tests. The Action tag is `ocrahq/Open-CR-Agent@v0.33.1`.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.33.0.
+
+### Fixed
+
+- Use the reviewed PR or MR range for initial task priority and shared test suggestions, even when the target branch has advanced.
+
+## [0.33.0] - 2026-12-27
+
+You can now let two earlier PRs with matching, confirmed evidence put one planned task first. This is opt-in. The task limit stays fixed, and moving up the queue may leave the first batch unchanged when several tasks run together. The Action tag is `ocrahq/Open-CR-Agent@v0.33.0`.
+
+### Added
+
+- Set `OCRA_FIRST_PASS=1` alongside test evidence sharing to prioritize a confirmed import or engineering rule on an initial PR review. Co-edit history alone cannot move a task.
+- The shared record includes the original position, task count and number of parallel slots so you can tell whether a task entered the first batch.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.32.1.
+- Stream local test evidence matches and avoid repeating scans that reached a fixed size limit during the same review. Timeouts and unavailable Git objects remain retryable.
+- Skip excluded files before sizing and scanning test evidence. Reuse the first-pass suggestions for upload when the reviewed files, revisions, origin and exclusions still match.
+
+### Fixed
+
+- Keep shallow checkout boundaries out of co-edit counts. Respect a Git search line limit even when a whole oversized line arrives in one chunk.
+- Keep tasks unstarted when a cancellation or the review spend limit takes effect during caller lookup or planning. Count any shared planning cost once.
+- Keep the planned order for reviews with sensitive paths, even when initial review priority is on. A spend limit or cancellation can leave only the first task reviewed.
+
+## [0.32.1] - 2026-12-26
+
+A test can write a sample repository without its example rules counting as rules for your project. The Action tag is `ocrahq/Open-CR-Agent@v0.32.1`.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.32.0.
+
+### Fixed
+
+- Ignore rule hints inside same-line fixture strings and comments when selecting unchanged tests to inspect.
+
+## [0.32.0] - 2026-12-26
+
+Local review plans can explain why an unchanged test merits inspection. Sharing these suggestions with a PR review requires explicit consent. The Action tag is `ocrahq/Open-CR-Agent@v0.32.0`.
+
+### Added
+
+- Explain up to three unchanged tests to inspect with `ocra review --plan --test-evidence` in a local repository.
+- Accept up to three versioned test suggestions on a shared pull request. Invalid suggestions leave the rest of the upload intact.
+- Set `OCRA_SHARE_TEST_EVIDENCE=1` to include up to three unchanged test suggestions with shared pull request findings when both commits are available locally.
+
+### Changed
+
+- Allocate local test suggestions by changed path and estimated file size. Show how recently a file pair changed together.
+- The summary comment says under its heading whether anything blocks, what the review found by severity and what is still open from earlier reviews; fixed and open findings now come before the walkthrough.
+- A GitHub review's own text counts its findings by severity.
+
+### Fixed
+
+- Keep Cloud review and graph repository identities stable when Git rewrites origin for transport.
+- Make `ocra serve` close completed event streams, preserve other instances' discovery files and report occupied ports cleanly.
+- Keep OpenCode requests cancellable after the transport's temporary request is garbage collected.
+- Recover a JSON answer promptly when model output contains many unclosed brackets.
+
+### Security
+
+- Disable Codex analytics, feedback uploads, OpenTelemetry exports and startup update checks during ocra runs, and reject model endpoint redirects in the direct runtime and evaluation judge ([#885](https://github.com/ocrahq/Open-CR-Agent/pull/885)).
+- Use the bundled OpenCode model catalog by default, including offline definitions for the OpenAI and Anthropic presets; opt in to online refresh with `OCRA_OPENCODE_MODEL_CATALOG=on` ([#884](https://github.com/ocrahq/Open-CR-Agent/pull/884)).
+
+## [0.31.0] - 2026-12-04
+
+A review can run Semgrep on the files it reviews and show the reviewers the results as evidence, and `ocra ship` no longer ships a branch whose review failed. The Action's new tag is `ocrahq/Open-CR-Agent@v0.31.0`.
+
+### Added
+
+- `analyzers.semgrep` in `.ocra/config.json`: a review runs Semgrep on the files it reviews, with rules that ship with the CLI, and shows the reviewers the results as evidence. Semgrep must be installed; it reads nothing from the repository but the files' text and reaches no network.
+- `ReviewOptions.analyzers` and the `ChangeAnalyzer` contract, for an analyzer a review runs itself.
+- A pull or merge request's summary lists, under Coverage and cost, each analyzer whose results the reviewers were given.
+
+### Fixed
+
+- A refused argument is named in plain words (`Unknown option: --nope`, `--from needs a value`) instead of the argument parser's own message, on every command.
+- `ocra ship` stops before fixing, committing, pushing, or opening a change request when its review fails or is incomplete, instead of shipping an unreviewed branch as reviewed.
+- `ocra stack sync` keeps a local branch and its child links when its tip cannot be verified against the merged pull or merge request's source commit.
+
+## [0.30.0] - 2026-12-02
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.29.1.
+- A critical finding stays critical only when Verify also finds its consequence critical (crash or outage on a real path, data loss, exploitable vulnerability, exposed secret); otherwise it becomes a warning. The judge no longer raises findings to critical (ADR-0088).
+
+## [0.29.1] - 2026-12-02
+
+### Changed
+
+- On the Messages wire, the security reviewer also stores its prompt for the cache from a task's second request on, not its first (ADR-0087).
+
+### Fixed
+
+- A model answer with bracketed prose before its JSON (such as `[1]`) no longer fails to parse, so a fix's check is no longer reported as unchecked for it.
+- `ocra` exits as soon as a review relayed live to ocra Cloud ends, instead of waiting up to five seconds on the relay's closing deadline.
+- A GitHub or GitLab 5xx outage on a request safe to repeat is retried for about half a minute (waits of 2, 4, 8 and 16 s) instead of three tries in three seconds, so a short outage no longer fails a finished review at the summary comment's update.
+
+## [0.29.0] - 2026-11-30
+
+### Added
+
+- `estimateTokens` in `@open-cr-agent/core`: the token estimate the plan, the bundle sizes and the direct runtime's window share.
+- `squeeze` in `@open-cr-agent/core`: a text with every run of whitespace as one space and none at either end.
+
+### Changed
+
+- Comment commands and questions are spelled `@ocra-cloud` (`@ocra-cloud review`, `@ocra-cloud remember`, …). `@ocra` and `/ocra` still work but are deprecated. `ocra init --github` writes a comment workflow that takes all three.
+- A finding's title in the progress lines and a check's or conflict's name in `ocra mend` and `ocra ship` lose leading and trailing whitespace.
+
+## [0.28.0] - 2026-11-30
+
+### Added
+
+- When a coding agent ran the review, ocra names it after itself, as `ocra · Codex`, in the summary comment's heading, under each inline comment and at the start of the check's title. The `codex` runtime names Codex. A runtime names its agent with the new `AgentRuntime.agent`, and `ReviewReport.agent` carries it.
+- `ocra mend --instructions <file>` gives every fix of a round the repository maintainers' instructions, within the fixer's rules; `MAX_FIX_INSTRUCTIONS` in the contract.
+- `ocra ship` (beta) takes the current branch to ready to merge. It reviews the branch's commits since the trunk, fixes the critical findings and warnings it can, commits the fixes and pushes the branch (each after 3 seconds in which Esc cancels, or at once with `--yes`), and opens a draft pull or merge request. Then it watches it: each new head with failed checks or conflicts gets one round of `ocra mend`, pushed as one commit. The watch ends when the change request merges or closes, after 7 days, on `ocra ship stop`, or at the loop's caps. `ocra ship <n>` watches a change request already open. ocra never approves, merges or force-pushes.
+- `clip(text, max)` in `@open-cr-agent/core`: a text cut to at most `max` characters, ellipsis included, never through a surrogate pair.
+- `parseJson(text)` in `@open-cr-agent/core`: the value a JSON text holds, or undefined when the text is not JSON.
+- `ReviewerDefinition.firstAnswerUsuallyFinal` and `AgentTaskSpec.firstAnswerUsuallyFinal`: a reviewer whose tasks nearly always end at their first answer.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.27.0.
+- A report lists the findings of one severity by path in code unit order, as git orders paths (`Makefile` before `docs/`), on every machine. The order used to follow the locale of the process.
+- A text cut to a limit (a finding's title, body and evidence, a quoted provider error) now holds the limit with its ellipsis: it used to be one character longer.
+- On the Messages wire, the agents-md and performance reviewers store their prompt for the cache from a task's second request on, not its first (ADR-0084).
+
+### Fixed
+
+- `ocra init --github` uses the single supported key required by the declared providers in the retained configuration's active model chains, without requiring its value in the shell.
+
+### Security
+
+- Refresh the container base with Debian's fixes for Perl and APT.
+- Update npm in the container image to remove vulnerable bundled dependencies.
+- Omit build-only dependencies from source-built container images.
+
+## [0.27.0] - 2026-11-24
+
+### Added
+
+- `ocra init --github` also writes `.github/workflows/ocra-commands.yml`: `@ocra review` reviews a pull request again, and ocra answers any other `@ocra` mention in its thread.
+- `"runtime": "codex"` reviews on the Codex CLI signed in on your computer, with models written `codex/default` or `codex/<model>`: each reviewer is one `codex exec` that reads the change only through ocra's tools, with Codex's own tools, configuration, rules and session history left out and no API key passed. Tokens are reported at $0.
+- `providers.<id>.models.<model>.contextWindow`: the tokens one request to a model may hold, for a self-hosted model with a small window. The plan then holds a task's diff to a quarter of the smallest declared window, and the `direct` runtime ends a conversation before the request that would not fit, with the wrap-up turn, instead of failing on the endpoint's refusal. A prompt that cannot fit is not sent, and the next model of the chain takes the task.
+- A task cut short this way ends as `context_window` in the JSON report (`ended`, next to `step_cap` and `stopped_early`) and in the review trace sent to ocra Cloud; the review is incomplete and says why.
+- `ReviewLimits.contextWindow`, `ProviderModel` and `AttemptOutcome.atContextWindow` in `@open-cr-agent/core`, for embedders and runtime plugins.
+- `ReviewerScope.focus`: path words on which a reviewer runs from a lower tier than its `minTier`.
+- On GitHub, an `ocra review` check shows a review running on the pull request's head commit, then its verdict and findings when it ends. It never fails; the workflow needs `checks: write` to show it.
+- `cloud.shareRepoName` in `.ocra/config.json` (off by default) names the repository in every upload to ocra Cloud, by path and normalised address.
+- The review upload takes an optional `repo`: `name` and `url`, validated after normalising.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.26.0.
+- ocra's comment commands are spelled `@ocra review`, `@ocra override`, `@ocra dismiss` and `@ocra remember`, as ocra Cloud spells its own. A comment that gives a command is no longer answered as a question.
+- The performance reviewer runs at the `lite` risk tier only on bundles with a file on a hot path (a path word such as cache, query, queue, pool, stream or cluster), and otherwise only at `full` (was every `lite` and `full` change). `reviewers.performance.minTier: "lite"` brings it back everywhere (ADR-0082).
+- The summary comment counts findings once, naming only the severities found (for example "**1 warning** · risk tier `trivial`"), and no longer repeats the counts as its summary when the judge wrote none. `ocra review` in a terminal drops that repeated line too.
+
+### Deprecated
+
+- `/ocra review`, `/ocra override`, `/ocra dismiss` and `/ocra remember` still work and will be removed in a later release.
+
+## [0.26.0] - 2026-11-24
+
+### Added
+
+- An account's rules take an optional `id`, as `.ocra/rules.json`'s do.
+- A review uploaded with its findings carries the text of each rule they name, redacted and cut at 2,000 characters.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.25.0.
+
+## [0.25.0] - 2026-11-24
+
+### Added
+
+- `ocra learn check` lists the learnings whose paths match no file at HEAD, which reviews no longer give by path, and exits 1 when there is one
+- Every review keeps its trace (ADR-0081): `.ocra/sessions/<id>/trace.json` and `report.trace` lay the run out in time (stages, each task's timed attempts, every plain model call with its model, each reported finding's fate and reason), with no code, prompt or answer text.
+- The ocra Cloud upload carries the trace with the findings, redacted and bounded (`sharedTraceSchema`, `MAX_TRACE_*`).
+- A `model_called` session event per plain completion; `CompletionResult.model` names the model that answered.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.24.1.
+
+## [0.24.1] - 2026-11-24
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.24.0.
+
+### Fixed
+
+- `ocra mend --conflicts` authors its merge commit on GitHub with the bot's `<id>+<login>` noreply address, so GitHub links it to the account, also on GitHub Enterprise Server.
+- The comment after a merge round says it merged the base branch and gives `git revert -m 1` to undo it.
+
+## [0.24.0] - 2026-11-24
+
+A finding names the repository rule or learning it applies, so ocra Cloud can count findings per rule. The Action's new tag is `ocrahq/Open-CR-Agent@v0.24.0`.
+
+### Added
+
+- A finding names the repository rule or learning it applies in the report's `rule` (`{ kind, id }`) and in the Cloud upload; `.ocra/rules.json` rules take an optional `id`, and every rule's id is in the report's provenance (ADR-0080).
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.23.1.
+
+## [0.23.1] - 2026-11-24
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.23.0.
+
+### Fixed
+
+- `ocra mend --checks` reads the last lines of the step that failed (GitHub Actions) or of the job's script (GitLab), not of the whole log, where steps that ran after the failure could push it out. `checkLogTail` in the contract does the same.
+- Redaction keeps a file name that ends in a content hash and an extension (`assets/index-Bx92KqLm.js`) instead of replacing it.
+
+## [0.23.0] - 2026-11-24
+
+A proposed conflict of `ocra mend --conflicts` lists its regions with both sides, and the contract shares how a failed job's log is cut. The Action's new tag is `ocrahq/Open-CR-Agent@v0.23.0`.
+
+### Added
+
+- `checkLogTail` and `CHECK_LOG_LIMITS`: the end of a failed job's log as a round of `ocra mend --checks` reads it, so ocra Cloud shows the same text.
+- `ocra mend --conflicts --level propose` lists each conflicted region with both sides and its answer (`regions` on a proposed conflict item), beside the whole resolved file.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.22.0.
+
+## [0.22.0] - 2026-11-24
+
+`ocra mend` takes the head's failed checks (`--checks`) and the conflicts of merging the base branch (`--conflicts`) into the fix loop, and a round that commits leaves a note on the change request. The Action's new tag is `ocrahq/Open-CR-Agent@v0.22.0`.
+
+### Added
+
+- `ocra mend --conflicts` first resolves the conflicts of merging the base branch into the head of a pull or merge request: the fixer answers each conflicted region, code writes the file, and a verifier call checks it. All conflicted files are resolved or nothing is written.
+- At `--level propose` each conflicted file's resolved content is in the result (`resolved`, with `mergeParent`); at `--level commit` the round pushes one merge commit from the local clone, never forced and never a rebase.
+- The item reason `conflicts`, for findings that wait behind a conflict and for files left when the merge is not complete.
+- `VcsAdapter.conflicts`, `ChangeConflicts`, `ConflictedFile` and `ChangeCommit.mergeParent` in `@open-cr-agent/core`; `ReviewPlatform.baseHead`, `pushTarget` and `MergeSource` in `@open-cr-agent/vcs-platform`.
+- `ocra mend --checks` also works on the checks that failed on the head of a pull or merge request and do not fail on its base branch: at most 3 a round, each as a fixer task given the last 200 lines of the failed job's log as data. Nothing from the repository runs. `--findings` may be left out with it.
+- `ocra mend` answers the outcome `waiting` when the head's checks are still running and nothing else is open; an item of its result names its `check`.
+- `VcsAdapter.checks`, `ChangeChecks` and `FailedCheck` in `@open-cr-agent/core`, read by the GitHub and GitLab adapters; `ReviewPlatform.checks` and `failingOnBase` in `@open-cr-agent/vcs-platform`.
+- A round of `ocra mend --level commit` leaves one comment on the pull or merge request with its commit: what it fixed, what it left and why, and the `git revert` that undoes it.
+- `VcsAdapter.note` and `RoundNote` in `@open-cr-agent/core`.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.21.0.
+
+## [0.21.0] - 2026-11-24
+
+`ocra mend` fixes findings that need more than a local edit through a fixer task with one `edit` tool, and a failed fix says what failed. The Action's new tag is `ocrahq/Open-CR-Agent@v0.21.0`.
+
+### Added
+
+- `ocra fix --json` and each item of `ocra mend --json` carry `cause` when the reason is `failed`: `timeout`, `quota`, `refused`, `unavailable`, `invalid_output` or `unknown`, never the endpoint's own message (`FIX_FAILURE_CAUSES` in `@open-cr-agent/cloud-contract`, `CALL_FAILURES` in `@open-cr-agent/core`).
+- `ocra mend` fixes findings its local lane cannot place (code found more than once, a span over 30 lines, a fix that needs other lines or files) through a fixer task with the read tools and one `edit` tool over a copy of the head in memory, on the `direct` runtime; the gate and the verifier check its edits like any other.
+- `AgentTaskSpec.toolset` (`TaskToolset`), `AgentRuntime.toolsets` and `readTools` in `@open-cr-agent/core`: a task's own tools in place of the review's, for a runtime that declares it runs them.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.20.0.
+
+### Fixed
+
+- A learning file named after a long title ends at a whole word instead of mid-word.
+- The pull request `ocra learn feedback --propose` opens says its learnings come from review feedback, since they are also drafted from declined findings.
+
+## [0.20.0] - 2026-11-23
+
+`ocra mend` runs one round of the fix loop over the findings a person accepted, `.ocra/rules.md` holds review rules in plain language, and `--depth` picks how thorough a review is. The Action's new tag is `ocrahq/Open-CR-Agent@v0.20.0`.
+
+### Added
+
+- `ocra mend` runs one round of the fix loop over accepted findings (`--findings`, `--level propose|commit`, `--state`, `--head`, `--protect`, `--json`): a checked fix each, a gate over what may be edited, one verifier call, then one unforced commit or the edits printed; it exits 3 when the head moved or the branch cannot be written to.
+- `mendResultSchema`, `mendStateSchema`, `mendFindingsSchema` and the `MEND_*` vocabularies in `@open-cr-agent/cloud-contract`.
+- `.ocra/rules.md`: review rules in plain language; a section whose heading names a path applies to files under it, every other section to every file.
+- `@open-cr-agent/cloud-contract`: `RULES_MARKDOWN_PATH` and `MAX_RULES_MARKDOWN_CHARS`, so ocra Cloud checks the file as reviews read it.
+- `depth` (`--depth`): `quick`, `standard` or `deep`, a preset of reviewers, effort, `ultra`, pre-existing findings and the inline floor that fills what the configuration leaves unset. ocra Cloud account settings take it too.
+
+### Changed
+
+- `ocra init` writes a workflow that pins the Action to v0.19.0.
+
+## [0.19.0] - 2026-11-23
+
+`ocra fix` writes a checked fix for one reported finding, inline comments can be limited by severity and number and read at a glance, and findings the direct runtime used to refuse for their arguments are kept. The packages' `repository` is `ocrahq/Open-CR-Agent`. The Action's new tag is `ocrahq/Open-CR-Agent@v0.19.0`.
+
+### Added
+
+- `ocra fix` writes a checked fix for one finding a review reported (`--finding`, `--head`, `--json`), prints it and commits nothing; it exits 3 when the finding's code is gone or the head moved.
+- `fixResultSchema`, `FIX_OUTCOMES`, `FIX_REASONS` and `FIX_REJECTIONS` in `@open-cr-agent/cloud-contract`; a shared finding carries `lowConfidence`.
+- `minInlineSeverity` and `maxInlineComments` (`--min-inline-severity`, `--max-inline-comments`) post fewer inline comments; the rest are listed in the summary and kept in the report (`inline` in the JSON report).
+- `ultra` as a configuration key, and `--no-ultra` to turn off an `ultra` the configuration or the ocra Cloud account turns on.
+- ocra Cloud account settings take `minInlineSeverity` and `maxInlineComments`.
+- A shared finding carries its `evidence` to ocra Cloud (at most 5 one-line entries of 300 characters, redacted like its other text), so the web can show it as a pull request comment does; `MAX_EVIDENCE` and `MAX_EVIDENCE_FIELD` in `@open-cr-agent/cloud-contract`.
+
+### Changed
+
+- An inline comment on GitHub and GitLab opens with the finding's title on a line of its own, with its severity, reviewer and verification under it, names its fix **Suggested fix**, and folds the facts the reviewer checked under **Evidence**. A finding listed in the summary puts its title first and its text on the next line.
+- The built-in reviewers word a finding to be read in a diff: a title of at most 12 words, a body of at most three sentences that opens with what goes wrong, code in backticks.
+- Outside `--ultra`, a large bundle gets a plan call only for a reviewer with a task per bundle. The docs, guidelines, security and performance reviewers no longer plan first: those calls were about a tenth of a review's cost and changed no result.
+
+### Fixed
+
+- A finding whose evidence the reviewer sent as one string instead of a list is kept; it was refused and usually lost.
+- A finding refused for its arguments in the same answer as `task_done` is no longer lost: the task goes on, so the reviewer reads the refusal and can report it again.
+- The warning about a refused finding stays when the reviewer then reports a finding for another file; any accepted report used to clear it.
+- A finding the direct runtime refused for its arguments and the reviewer did not send again is named in a warning of the report and in the task's progress line, with the fields that failed.
+
+## [0.18.0] - 2026-11-23
+
+A critical finding the verifier confirms is known while the review still runs, and the `direct` runtime reviews on endpoints that take no `tools` parameter. The Action's new tag is `ocrahq/Open-CR-Agent@v0.18.0`.
+
+### Added
+
+- `fetchFailure(error)` in `@open-cr-agent/core`: that message, for runtime plugins.
+- Verify starts while review tasks still run: a file's findings are checked once every task reviewing it has ended, and a critical finding the verifier confirms is settled, so it is known before the review ends. `ocra review` prints a `Confirmed:` line for each, `ocra serve` and the live relay send it with `settled: true`, and core emits `findings_verified` ([ADR-0074](https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/adr/0074-early-findings.md)).
+- `ocra-eval perf` reports when the verifier answered for the first file, and takes `firstVerifiedMs` as a budget.
+- The `direct` runtime reviews on a chat completions endpoint that takes no `tools` parameter (vLLM without a tool call parser, an Ollama model without a tool template): when the endpoint refuses the tools, the request goes again with the tools in the system prompt and the model's `<tool_call>` blocks run as calls. `providers.<id>.toolCalls: "text"` sends every request that way, for a gateway that drops the parameter silently.
+- `textToolInstructions`, `parseTextToolCalls` and `textToolResults` in `@open-cr-agent/core`, and `CustomProvider.toolCalls`, for runtime plugins.
+
+### Changed
+
+- The Action runs ocra 0.17.0.
+- The judge no longer merges a settled finding into another: two confirmed critical findings on different lines that it calls duplicates both stay in the report.
+- On an endpoint that speaks Anthropic's Messages protocol, review tasks that start together no longer each pay to store the prompt start they share: the first stores it and the others wait until its answer begins, then read it from the provider's cache.
+- The repository moved to `ocrahq/Open-CR-Agent`. `ocra init` writes the Action as `ocrahq/Open-CR-Agent@<commit>` and links there; workflows that name `jma49/Open-CR-Agent` keep working through GitHub's redirect. Container images from the next release on are `ghcr.io/ocrahq/ocra`; images up to 0.17.0 stay at `ghcr.io/jma49/ocra`.
+
+### Fixed
+
+- On the `direct` runtime a request that could not be sent names its cause instead of only `fetch failed`: the DNS, connection or TLS error, and for a certificate authority Node does not trust, that `NODE_EXTRA_CA_CERTS` fixes it.
+- On the `opencode` runtime a turn that runs past its step cap is stopped and counts as one that used every step. OpenCode's cap only asks the model to stop, so a model that kept calling tools, or an endpoint that answered a streamed request without a stream, made requests until the task's timeout.
+
+## [0.17.0] - 2026-11-23
+
+`ocra learn feedback` turns the findings a pull request's reviewers declined into proposed learnings, and the security and performance reviewers need about a third fewer tasks on a change of many small bundles. The Action's new tag is `jma49/Open-CR-Agent@v0.17.0`.
+
+### Added
+
+- `ocra learn feedback --pr <n>` (or `--mr <iid>`) also drafts learnings from the findings of the pull or merge request's review that someone with write access declined in their thread, with what they said (`ChangeRequest.declined`).
+- `ocra learn --config <file>` reads that configuration file instead of the repository's, as `ocra review` does.
+- `MAX_QUOTA_WAIT_MS` in `@open-cr-agent/core`: the longest rate limit wait a run sits out, for runtime plugins that see a provider's stated wait.
+- `ReviewerScope.span: "packed"`: the reviewer takes bundles that follow each other in run order in one task, up to the bundle size limits.
+
+### Changed
+
+- `ocra init` pins the Action to v0.16.0.
+- The security and performance reviewers pack neighbouring bundles, keeping sensitive paths apart: a change of many small bundles needs about a third fewer review tasks and model requests.
+
+### Fixed
+
+- On the `opencode` runtime a task no longer waits out a long retry OpenCode holds a session in, such as a daily limit's wait until midnight: the session is stopped within seconds and the refusal counts as a quota limit, so the run moves on or stops as it does on `direct`.
+
+## [0.16.0] - 2026-11-23
+
+A large review needs fewer tasks and requests, runs eight tasks at once, keeps its progress through a rate limit, and on Anthropic's protocol reads more of its prompts from the cache. The Action's new tag is `jma49/Open-CR-Agent@v0.16.0`.
+
+### Added
+
+- `RateLimits`, handed to `ModelAttempts.task`: a runtime plugin's attempt can wait a rate limit out with `waitOut(quota)` and send its request again.
+- `ReviewerScope.span`: a reviewer with `span: "change"` reviews the change as a whole, in as few tasks as its size allows, instead of once per bundle.
+
+### Changed
+
+- `ocra init` pins the Action to v0.15.0.
+- A review on the `opencode` runtime sends one model request fewer per task: the done tool ends the session, and its result is no longer sent back to the model. A review of 20 files in 41 tasks sent 193 requests and 2.34 million input tokens instead of 234 and 2.91 million; findings are the same ([#699](https://github.com/jma49/Open-CR-Agent/pull/699)).
+- A task's plan call is asked as its reviewer and shares the start of the task's prompt, so on Anthropic's protocol the task reads its files from the prompt cache instead of storing them again. `CompletionRequest.sharedPrefixes` is new.
+- Eight review tasks run at once by default instead of four (`concurrency`): a review of more than four tasks takes up to 42% less time where the provider's rate limit allows it (measured on changes of 26 and 49 tasks), with the same tasks and prompts; a small change of four tasks or fewer takes as long as before. Set `concurrency` to 4 for the old pace.
+- On the `direct` runtime a rate limit no longer costs a task its progress: the refused request waits for the model's pause and is sent again, where the task used to start over and ask for every step a second time.
+- The docs and agents-md reviewers review the change as a whole: one task each, or a few for a change of more than 20 files or 120,000 characters of diff. A large change needs about a third fewer review tasks and reaches the task limit later.
+
+## [0.15.0] - 2026-11-23
+
+A review on an `anthropic` provider sends fewer tokens and pays less for the ones it repeats, and a review that reviewed nothing says why instead of passing. The Action's new tag is `jma49/Open-CR-Agent@v0.15.0`.
+
+### Changed
+
+- On an Anthropic Messages endpoint, a single-request call (a plan phase, Verify, Judge, grouping) no longer stores its prompt in the provider's prompt cache. Nothing read it back, and storing costs a quarter more than sending.
+- Generated migration metadata is no longer reviewed: Drizzle's `meta/` snapshots and journal, Prisma's `migration_lock.toml`, EF Core's `*.Designer.cs` and model snapshot; nor are the lock files of Deno, NuGet, SwiftPM, CocoaPods, pub, Mix and Gradle. `include` brings a file back.
+- On an `anthropic` provider, review tasks read the start of the prompt they share from the prompt cache instead of each storing it (`AgentTaskSpec.sharedPrefixes`).
+
+### Fixed
+
+- `configSchema.safeParse` returns an issue at the provider's or tracker's address when that address is not a URL, instead of throwing a `TypeError`; ocra reports such a `.ocra/config.json` as invalid instead of crashing.
+- A review that reviewed nothing no longer uploads the verdict `approved` to ocra Cloud; it uploads none.
+- "Nothing was reviewed" now says why: the model provider refused every call (a daily limit or a rate limit), or the first task error. The JSON report's failed tasks carry `quota` when every model they could use was out of quota.
+
+## [0.14.0] - 2026-11-23
+
+### Added
+
+- A model through ocra Cloud is priced as ocra Cloud lists it, so the reported cost and `--max-cost-usd` count it; a model it lists no price for stays unpriced, with a warning naming it.
+- `@open-cr-agent/cloud-contract` exports `modelPriceSchema`, and a provider entry carries `prices`.
+
+### Changed
+
+- `ocra init` pins the Action to v0.13.0.
+
+## [0.13.0] - 2026-11-23
+
+### Added
+
+- The contract exports `configSchema`, the Zod schema `.ocra/config.json` is checked against, with its refinements (endpoints, credential variable names, unique check ids, providers' models), and `configJsonSchema()`.
+- A provider declared with `"type": "anthropic"` runs on the direct runtime through Anthropic's Messages API, with the prompt cache at every step and the effort as `output_config.effort`.
+- `ocra-<provider>/<model>` reaches an ocra Cloud provider that lists only a Messages endpoint, such as `ocra-anthropic/<model>`.
+- `guidelineScope` (`--guidelines`): give each review task every section of `AGENTS.md` (`all`, the default), the sections for its files (`matched`), or give them only to the `agents-md` reviewer (`reviewer`).
+- The review upload's `outcomes` can carry `fixedFingerprints` and `dismissedFingerprints`, at most 200 each; a signed-in review sends them when the account shares findings, so ocra Cloud can mark which earlier findings a re-review saw fixed or dismissed.
+
+### Changed
+
+- `ocra init` pins the Action to v0.12.0 by its commit.
+- `AGENTS.md` longer than 20,000 characters is no longer cut mid-section: sections that do not fit are left out whole and listed by heading.
+- Code search on a large repository costs less: one `git grep` runs at a time, shared by the searches that wait for it and stopped once each has its matches, and the `direct` runtime runs the tool calls of one step together. A review of 398 files in a repository of 32,000 took 64 s instead of 99 s with a model that answers at once; results are the same ([#695](https://github.com/jma49/Open-CR-Agent/pull/695)).
+
+### Fixed
+
+- A call to ocra Cloud that could not be sent names its network or certificate error instead of only `fetch failed`, and says to use `NODE_EXTRA_CA_CERTS` for a server whose certificate authority Node does not trust.
+- `ocra review --pr` on GitHub Enterprise Server finds the repository from an `origin` on the server `GITHUB_API_URL` names, without `--repo`.
+
+## [0.12.0] - 2026-11-22
+
+`ocra review --fixes` proposes fixes, each checked against the reviewed head, `--without` measures what each context source is worth, and every context source has a bound. The Action's new tag is `jma49/Open-CR-Agent@v0.12.0`.
+
+### Added
+
+- ocra Cloud account settings may turn linked tasks off (`linkedTasks`), where the configuration leaves it out.
+- `fixes: true` or `ocra review --fixes` proposes a fix for findings a local edit fixes, one `fixer` call per file, each kept only if it applies to the reviewed head, touches only the finding's lines and still parses; the report's `fixes` says why one was not kept (ADR-0058).
+- `ReviewOptions.syntax` and `treeSitterSyntax()` check that a fix leaves its file parsing.
+- ocra Cloud account settings can turn fixes on (`fixes` in the review settings).
+- `ocra-eval run --fixes`, with fix counts in the golden summary.
+- `ocra review --without <sources>` (`ReviewMode.without`) leaves context sources out of every review prompt, to measure what each is worth.
+- `ocra review --plan --format json` gives each task's first prompt by source: tokens, cuts and duplicated lines (`context`).
+
+### Changed
+
+- `ocra init` pins the Action to v0.11.0.
+- The judge's call counts toward the spend limit.
+- Review prompts hold the changed-files list to 150 files, accepted findings to the last 20 on the bundle's files, the repository's rules to 12,000 characters, and task and learning titles to 300 characters; smaller inputs render as before.
+
+### Fixed
+
+- `ocra review --mr` reads the project from an HTTPS `origin` of a GitLab installed under a relative URL root (`CI_API_V4_URL` such as `https://example.com/gitlab/api/v4`).
+- The Action finds npm's sigstore client where Homebrew and similar installs keep npm, away from the Node binary, so it fetches the trusted root before checking signatures there too.
+- A tree-sitter parse cut off by its time budget no longer carries over into the next file's symbols.
+
+## [0.11.0] - 2026-11-22
+
+`ocra generate` writes tests and doc comments onto a pull request, `ocra stack` keeps stacks of pull and merge requests, `ocra mcp` lets coding agents call a review, pre-merge checks in plain words get a verdict, and reviewers see the issues and tracker tasks a change is linked to. The Action's new tag is `jma49/Open-CR-Agent@v0.11.0`.
+
+### Added
+
+- `ocra generate tests` and `ocra generate docstrings` write one commit on a pull or merge request's branch: new test files beside the changed sources, or doc comments inserted in the changed lines, one writer call per file (at most 5); `--dry-run` prints the edits as a diff, `--json` prints the outcome, and a moved or fork branch exits 3 without a commit.
+- `VcsAdapter.commit` and `VcsAdapter.listFiles`, and the GitHub and GitLab adapters' commit on the change request's branch, made only on top of the head ocra read.
+- `@open-cr-agent/cloud-contract` describes `ocra generate --json`'s line: `generateResultSchema`, `GENERATE_KINDS`, `GENERATE_OUTCOMES` and `MAX_GENERATED_FILES`.
+- Reviewers of a pull or merge request see the issues it closes, or the issue its branch is named after: at most 3, cut to fixed sizes, from the reviewed repository only. The report's `linkedTasks` lists them; `linkedTasks: false` or `--no-linked-tasks` turns it off.
+- `VcsAdapter.linkedTasks()` and the `LinkedTask` record for adapters that can link tasks.
+- A signed-in review whose ocra Cloud account shares findings relays its progress to ocra Cloud as it runs and prints where to watch it, so the run can be shared with others to watch and comment on; best effort, never slowing the review, and off with `--no-upload`.
+- `@open-cr-agent/cloud-contract`: `liveBatchSchema`, `liveAnswerSchema`, `LIVE_EVENTS_PATH` and the live relay's limits.
+- `ocra mcp`: a Model Context Protocol server on standard input and output with one `review` tool, so a coding agent such as Claude Code, Cursor or Codex can review its changes with ocra; its arguments only narrow the review, as `ocra serve`'s do, and its answer marks the findings as untrusted data.
+- `mergeChecks` in configuration: pre-merge checks in plain words, each judged against the change with a reason, in the summary comment and the report's `mergeChecks`.
+- `ReviewOptions.mergeChecks` for embedders.
+- A pull or merge request review's upload carries each check's outcome (its reason when the account shares findings) and the ids of the learnings its tasks were given.
+- The contract exports `mergeCheckSchema`, `sharedMergeCheckSchema` and `LEARNING_PROPOSAL_BRANCH`.
+- `projectDocs` in configuration: the sections of the team's design documents that name a bundle's files are given to its review tasks, and the report's `projectDocs` lists them.
+- `ReviewOptions.projectDocs` for embedders.
+- A pull or merge request review's upload names its linked issues (tracker, number, address, state), with their titles and labels when the account shares findings.
+- `ocra stack` keeps a stack of pull or merge requests: `create`, `track`, `log`, `restack`, `submit` and `sync`, on GitHub and GitLab.
+- `githubStackHost` and `gitlabStackHost`, over the `StackHost` port in `vcs-platform`.
+- `trackers` in configuration: Jira and TAPD tasks a pull or merge request names by key (title, description or branch) are read through the team's MCP server and given to the reviewers with the linked issues.
+- `ReviewOptions.taskSources` and `ChangeRequest.branch` for embedders.
+
+### Changed
+
+- `ocra init` pins the Action to v0.10.0.
+- Workflows written by `ocra init` and the manual's recipes grant `issues: read`.
+- Review tasks on files under sensitive paths (`auth/`, CI workflows and the like) start first, so a run stopped by the spend or task limit has reviewed those files; `--plan` lists tasks in that order, and task ids are unchanged.
+
+### Fixed
+
+- The local adapter's `listFiles` lists the repository's root directory instead of nothing.
+- The Action no longer fails now and then with "1 package has an invalid attestation": it fetches sigstore's trusted root once before `npm audit signatures` verifies the packages in parallel.
+
+## [0.10.0] - 2026-11-22
+
+A walkthrough of the change in the summary, `@ocra` questions answered in their thread, and `/ocra review` to review a pull request again. The Action's new tag is `jma49/Open-CR-Agent@v0.10.0`.
+
+### Added
+
+- The Action reviews the pull request a comment is on when run on `issue_comment`, in full; the manual's workflow runs it on `/ocra review` from someone with write access.
+- A walkthrough of the change in the summary comment of pull and merge request reviews: an overview, the files grouped in reading order and a sequence diagram when the flow crosses three or more components; the `walkthrough` setting turns it off, or on for local reviews, and the JSON report carries it.
+- A review shared with ocra Cloud carries its walkthrough, redacted like the findings, when the account shares findings (`walkthrough` in the upload contract).
+- The `writer` role, which writes the walkthrough on the standard tier; `roles.writer` sets its models and effort.
+- `ocra graph --cloud` starts from the code graph a self-hosted ocra Cloud server keeps of the repository, and parses only the files changed since; without one it builds the graph locally.
+- `@open-cr-agent/cloud-contract` describes the server's code graph listing: `graphRepoSchema`, `graphReposAnswerSchema`, `CODE_PLATFORMS`, `GRAPH_BUILD_STATES`, `GRAPH_COMMIT_HEADER` and `MAX_GRAPH_REPOS`.
+- `ocra reply` answers a comment that mentions `@ocra` on a GitHub pull request or GitLab merge request, in its thread, for people with write access, once per comment; `--config` names ocra's account as for a review.
+- The Action's `reply` input runs it on `issue_comment` and `pull_request_review_comment`.
+- `VcsAdapter.mention`, and the `Mention` and `MentionRef` types.
+- A shared finding carries its fix (`fix`: the lines it replaces and the replacement) when the account shares findings, sent only as written, so ocra Cloud can commit it to the pull request.
+
+### Changed
+
+- `ocra init` pins the Action to v0.9.0.
+- When more learnings apply to a bundle than fit, those whose symbol or keyword is in the function or class the change touches rank first; `--plan` shows the same learnings as the run.
+- With `--sarif-evidence`, a result tagged `security` goes only to the security reviewer of its file, or to every reviewer when none reviews it.
+
+### Fixed
+
+- Learning paths read like `.gitignore`: `*.sql` and `Dockerfile` match at any depth, `dir/` matches what is under it, a leading `/` anchors to the root, and case is ignored.
+- A learning's compound symbol matches in any naming convention (`createCharge`, `create_charge`) and member access written `?.`, `->` or `::`; keywords match plurals and Chinese or Japanese text without spaces.
+- A learning whose symbol the change uses is no longer crowded out by learnings that only share its path.
+- `ocra learn` gives a learning drafted from a fix that moved a file both the old and the new directory.
+
+### Security
+
+- Require `undici` 8.12.4 and `@modelcontextprotocol/sdk` 1.32.2.
+
+## [0.9.0] - 2026-11-21
+
+The first release on npm since 0.7.0: 0.8.0 was never published, so this release also carries its changes below. The Action's new tag is `jma49/Open-CR-Agent@v0.9.0`.
+
+### Added
+
+- The Action's `learn` input (`mine` or `remember`) drafts learnings and opens them as a pull request, with a `proposal` output; with the workflow's own token the pull request is left for a person to merge.
+- `ocra learn --propose --require-review` leaves the pull or merge request for a person whatever `learnings.requireReview` says.
+- The GitHub Action keeps ocra's symbol cache in the Actions cache between runs (`symbol-cache`, on by default) and drops entries no run read for 30 days; reading a cached entry now touches it.
+- `updateGraph` builds the symbols of every file of a revision from a tree listing, parsing only files the previous graph lacks; `graphReferences` answers a review's callers from it, and `serializeGraph` / `parseGraph` store it in a versioned, deterministic format.
+- `ocra learn feedback` drafts learnings from the findings the team accepted in `.ocra/memory.json`, with the reason it gave (ADR-0040).
+- `ocra learn import <file.md>...` drafts learnings from each `##` section of the team's documents that names files of the repository (ADR-0040).
+- `ocra learn --propose` opens a GitLab merge request that merges when its pipeline succeeds; `--repo` or `--project` names where it opens.
+- `proposeOnGitLab` in `@open-cr-agent/vcs-gitlab`, and an optional `sleep` in `ProposeOptions`.
+- `ocra learn mine --propose` opens the kept learnings as a GitHub pull request, set to merge once its checks pass; `learnings.requireReview: true` in `.ocra/config.json` leaves it for a person (ADR-0040).
+- `proposeOnGitHub` (`vcs-github`) and the `FileProposal` and `ProposedChange` types (`vcs-platform`).
+- `/ocra remember <note>` on a pull or merge request, from someone with write access, and `ocra learn remember --pr <n>` (or `--mr <iid>`) to draft learnings from those notes (ADR-0040).
+- `ChangeRequest.remember`: the notes, as the platform adapters read them.
+- `ocra graph --out <file> [--rev <commit>]` writes the code graph of a commit, and updates an existing one by parsing only the files it lacks.
+- `ocra review --graph <file>` takes the callers of changed symbols from that graph, after `--scip` and before searching.
+- `ocra review --sarif-evidence <file>` shows the reviewers an analyzer's SARIF results on and near the change as evidence to confirm, not as findings; the report's `analyzerEvidence` lists what each tool contributed.
+
+### Changed
+
+- Files at a revision are read through one long-lived `git cat-file --batch-command` (git 2.36 or later) instead of a process per file.
+- `ocra learn` skips what a learning on origin's `ocra/learnings-*` proposal branches records, so a proposal waiting for review, or one closed without merging, is not drafted again; `--propose` names its files apart from theirs, so two proposals never conflict.
+- A run renders its list of changed files once for all its tasks and checks each path against the access policy once; a scripted review of 669 files spent a fifth less time.
+
+### Fixed
+
+- `ocra serve` writes its address and token file in one rename, so a client that finds the file never reads it empty or half written.
+
+## [0.8.0] - 2026-11-21
+
+### Added
+
+- `ocra learn mine` drafts learnings for `.ocra/learnings/` from the fix commits on HEAD's first-parent line: one helper call per fix, kept only when not a duplicate and selected for its own fix, written to the working tree (ADR-0040).
+- The review learning file format: `learningFrontmatterSchema`, `splitLearning`, `learningIdOf` and their limits (ADR-0037).
+- `ocra review` reads the team's learnings from `.ocra/learnings/*.md` at the trusted revision (the base commit for `--pr` and `--mr`) and gives each task those that apply; a file that is not a valid learning is skipped with a warning (ADR-0037).
+- `ReviewOptions.learnings`: each review task is given the team's learnings that apply to its files, selected without a model, and the report lists them under `learnings` (ADR-0037).
+- Learnings that apply past the per-task budget are listed by id and title (up to 10), and reviewers read one with the new `read_learning` tool (`ReviewContext.readLearning`).
+- `ocra serve`: a review service on 127.0.0.1 that starts reviews over HTTP and streams each one's events (Server-Sent Events, the contract's `reviewEventSchema`); cancel is its only mid-run command.
+- `AppliedSettings.unsentBecause`: why a runtime sent no reasoning effort when the cause is not the capability table. `AttemptOutcome.unreadMessages`: how many of a session's messages a runtime could not read.
+- `showPreExisting` (default `true`) in `.ocra/config.json`, and `stages.showPreExisting` in `ReviewOptions`: `false` leaves findings Verify traced to code from before the change out of the report.
+- Review events `stage_started` (each stage, in order), `coverage_settled` (each file's last state, before Verify) and `usage_reported` (every model call's spend, adding up to the run's usage).
+- The live review event schema (`reviewEventSchema`, version 1) that `ocra serve` will stream and ocra Cloud will relay, with `readReviewEvent`, which skips kinds a newer engine adds, and a fixture of one run's events.
+- A review agent that ends without `task_done` (at the step cap, or after stopping early) gets one more turn, with only `report_finding` and `task_done`, to report what it has already confirmed; the report's task records it as `wrapUp`, next to its `ended`, and its files still count as partly reviewed (`incomplete`), since the turn reads nothing more ([#469](https://github.com/jma49/Open-CR-Agent/issues/469)).
+- Runtime SPI: `ModelAttempts.task` may return a `TaskAttempt` whose `wrapUp()` continues the attempt's conversation; `WRAP_UP_MESSAGE`, `WRAP_UP_TOOLS` and `WRAP_UP_STEPS` describe the turn.
+- `isIncompleteReview(report)` and `isBlocking(report)` in `@open-cr-agent/core`: the rules the CLI's exit codes 3 and 1 apply, for embedders to gate on.
+- `ocra review --scip <file>`: callers of changed symbols come from a SCIP index first, exactly as it resolved them; symbols it does not know are searched for as before.
+- `ReviewOptions.references` takes a `ReferenceIndex`; `scipReferences` in `@open-cr-agent/code-graph` reads one from a SCIP file.
+- `@open-cr-agent/code-graph`: definitions and uses per file with tree-sitter (TypeScript, JavaScript, Python, Go, Rust, Java), cached by git blob id.
+- `ReviewOptions.symbols` takes a `SymbolExtractor` for the impact analysis.
+- A signed-in `--pr` or `--mr` review names the pull or merge request in its upload to ocra Cloud: the repository's address, the number and the head commit.
+- `@open-cr-agent/cloud-contract` exports `normaliseRemote` and `REPOSITORY_URL`; the upload schema takes `pullRequest`.
+- Verify is shown where the names in each finding's quoted code are defined and used elsewhere in the repository, so it can settle claims about callers, types and guards.
+- A finding Verify traces to code the change did not bring in is marked `preExisting` in the JSON report and "pre-existing" in review comments; the verdict is unchanged.
+
+### Changed
+
+- Code searches asked in the same turn (the callers of a bundle's symbols, the code around Verify's findings, an agent's parallel tool calls) share one `git grep` of the reviewed revision; a scripted review of 669 files ran in half the time.
+- Review tasks at the `full` risk tier are shown the callers of the symbols their bundle changes, as under `--ultra`, without its plan phase or second sample.
+- `ocra whoami` says whether this machine sends findings to ocra Cloud.
+- Checking whether your ocra Cloud account remembers any finding asks for one entry only.
+- `isBlocking` takes the change request's `override` as typed by `ChangeRequest`, and `PreviewOptions` no longer accepts `full`, which `mode.full` already sets.
+- The workflows `ocra init --github` writes pin the Action to v0.7.0.
+- The judge sees each finding's quoted code and its verification, so it merges duplicates by the lines they quote and never drops a confirmed finding as speculative.
+- A finding a reviewer reports on another changed file, outside its bundle, is kept (once, by fingerprint) instead of dropped; only findings on files outside the review are dropped.
+- The `finding_dropped` session event's reason is now `outside_review` (was `outside_bundle`).
+- A pre-existing finding never counts towards the verdict, so it cannot block a change.
+- The live event stages no longer list `anchor`, which is part of the review stage.
+- Callers count a symbol as changed when any line of its body changes, list only uses in code with the function or class they sit in, and put changed signatures first. The CLI caches what it parses in `~/.cache/ocra/symbols/` (`$OCRA_CACHE_DIR`).
+
+### Fixed
+
+- The warning when ocra cannot remove an old ocra Cloud account salt no longer says it could not keep the salt.
+- A signed-in review whose config directory cannot be written runs anyway: it warns, uses the account's salt it was just sent, and sends nothing to ocra Cloud only when no salt can be had.
+- On `opencode`, a run longer than about 50 minutes on `ocra-` models no longer renews the ocra Cloud token at every start when a new token would last no longer.
+- Checking whether your ocra Cloud account remembers findings reads no more than it needs, and every ocra Cloud answer is read up to a size limit.
+- The ocra Cloud session and the salts are flushed to disk before they replace the old file, and on Windows the replacement is tried again while another program holds the file a moment.
+- The warning about a model priced at 0 also covers a chain that only your ocra Cloud account's settings name; it checked the configuration before the account's settings joined it.
+- A plugin package whose `exports` name an entry for `import` only loads, from the repository's dependencies and from your ocra Cloud account; a package with both entries now loads its `import` entry.
+- On Windows, a process that tried to take the ocra Cloud credentials' lock just as another process's lock was being removed could carry on without it, so two runs could refresh the session at once. It now takes the lock.
+- On Windows, an empty `credentials.json.lock.<hex>.probe` file left in the config directory by an ocra process killed at the wrong moment is removed by a later run once it is older than a stale lock.
+- On the `opencode` runtime, when OpenCode's model catalog cannot be read at start, the effort warning now gives that cause instead of saying the capability table knows no way to send the level.
+- On the `opencode` runtime, one session message in an unexpected shape no longer drops the attempt's findings and usage: it is skipped and counted in the attempt's progress line.
+- `ocra review --plan` with `--pr` or `--mr` plans what the review would cover: only what changed since the previous review when ocra can tell, as the review does, with the scope in the text and in the plan JSON's new optional `scope`; it used to plan a full review the run would not make.
+- The first Ctrl-C of a pull or merge request review no longer waits out a GitHub or GitLab rate-limit pause before stopping.
+- A request GitHub or GitLab refuses has at most 64 KB of its answer read, instead of all of it; the error still quotes its first 500 characters.
+- The GitHub and GitLab clients take an abort signal that also ends the wait before a retry (up to 60 seconds on a rate limit), not only the request in flight.
+- `OCRA_RECORD_DIR` recordings leave out a key renewed during the run and a key with a quote or backslash.
+- A recording that cannot be written is a warning; the model request is no longer sent again.
+- Redaction replaces a flag's secret argument followed by `;`, `,` or `)`, as in a shell command line.
+- Model exchange recordings leave out the key a request was sent with when the key is renewed before the answer arrives.
+- The review summary and the pull request summary no longer count memory entries without a source as hidden by your ocra Cloud memory.
+- A session key or upload salt ocra cannot read (owned by another user, say, after `sudo ocra`) is no longer replaced: the review warns, and sends nothing to ocra Cloud when it needed that salt.
+- `--resume` on a session whose log is empty says the log is empty.
+- `--output` refuses, before any model call, a path that exists but is not a regular file (a named pipe, a device), as it refuses links such as `/dev/stdout`; it leaves no temporary file when ocra exits before the rename.
+- `review()` refuses invalid `limits` (a concurrency that is not a whole number of at least 1, a timeout that is not positive, a negative or `NaN` spend limit, a fractional task cap) with `CONFIG_INVALID` before it starts; `concurrency: NaN` used to start no task and crash, and a negative timeout threw from inside the run.
+- `ocra metrics` counts a run with a critical finding it could not verify as incomplete, as the run's exit code 3 does; it counted only runs with unfinished files.
+- A working tree review lists each directory once per run instead of once per file read, which cost about 0.4 s per read in a directory of 100,000 entries.
+- A working tree review reads a file under a directory whose name is stored decomposed on disk (as on macOS) by the precomposed name git reports.
+
+### Security
+
+- The Action's outputs (`verdict`, `run-id`, `findings`, `report`) come from the session the run wrote, never from a session that came with the pull request, and are not read through a symbolic link.
+- A signed-in review sends findings and their code only when this machine agreed: `ocra login` records that when the account shares findings, and a review that finds sharing off forgets it. After turning sharing on in ocra Cloud, run `ocra login` again on each machine.
+- The account's `exclude` applies only when your configuration sets none, so a repository that lists its own exclusions (even `[]`) cannot have files hidden from review by its ocra Cloud account.
+- `GATEWAY_PATH` refuses `.`, `..` and empty segments, so a gateway path ocra Cloud lists stays under its provider.
+- `ocra metrics --format json` escapes C1 and bidirectional control characters from session data, as the other JSON outputs already did.
+- Prompt neutralization also catches tags spelled with any default-ignorable or format character, more look-alike brackets and letters, and fullwidth, mathematical and other compatibility forms, and a `<` that ends a field, so two fields cannot form a tag where they meet.
+- The redaction pass for shared findings also replaces a secret value in a JSON string whose quotes are escaped, the lines of a YAML block scalar (`password: |`), the argument after a flag such as `--password` or `--api-key`, a password glued to `mysql -p`, a quoted value cut by a line break, a `Bearer` or `Basic` credential on the next line, and a lowercase `bearer` or `basic` credential of 16 or more characters with a digit.
+- Require undici 8.12.3 or later, which fixes high-severity advisories in 8.0.0–8.12.1 (GHSA-xjj6-f33q-929c).
+- Range, commit and pull request reviews read `.gitattributes` from the base commit (git 2.41 or later), so the reviewed change cannot mark its own files binary to keep them from review.
+- A file whose name says text but that was skipped as binary gets a warning.
+- git runs with only the environment variables it needs: model keys and platform tokens no longer reach it, except the tokens credential helpers read when ocra fetches a pull request's commits.
+- Require zod 4.6.6 or later, which no longer exhausts memory validating oversized constrained collections (GHSA-mrhx-c7xc-m3w5).
+
 ## [0.7.0] - 2026-10-09
 
 Security hardening from the 2026-10-09 audit: model text in comments is neutralized from a CommonMark parse, secret paths are refused under Unicode case folding, `--resume` reuses only sessions sealed on this machine, `--output` no longer follows links, and redaction runs in linear time and covers more secret forms. Reliability for busy and shared setups: a burst of rate limits costs one wait, tasks that finish at the spend limit are kept, and concurrent processes take turns renewing the ocra Cloud session. This release also brings `ocra init` and `ocra review --resume`; the Action's tag for it is `jma49/Open-CR-Agent@v0.7.0`.
@@ -353,7 +1003,38 @@ Known limitations: recall is the weak point (the [quality page](https://ocra.maj
 
 - Agents cannot write files, run commands or browse; likely secret files cannot be read; configuration comes from the base branch; text from the change is fenced off in every prompt.
 
-[Unreleased]: https://github.com/jma49/Open-CR-Agent/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jma49/Open-CR-Agent/compare/v0.33.1...HEAD
+[0.33.1]: https://github.com/jma49/Open-CR-Agent/compare/v0.33.0...v0.33.1
+[0.33.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.32.1...v0.33.0
+[0.32.1]: https://github.com/jma49/Open-CR-Agent/compare/v0.32.0...v0.32.1
+[0.32.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.31.0...v0.32.0
+[0.31.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.30.0...v0.31.0
+[0.30.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.29.1...v0.30.0
+[0.29.1]: https://github.com/jma49/Open-CR-Agent/compare/v0.29.0...v0.29.1
+[0.29.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.28.0...v0.29.0
+[0.28.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.27.0...v0.28.0
+[0.27.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.26.0...v0.27.0
+[0.26.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.25.0...v0.26.0
+[0.25.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.24.1...v0.25.0
+[0.24.1]: https://github.com/jma49/Open-CR-Agent/compare/v0.24.0...v0.24.1
+[0.24.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.23.1...v0.24.0
+[0.23.1]: https://github.com/jma49/Open-CR-Agent/compare/v0.23.0...v0.23.1
+[0.23.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.22.0...v0.23.0
+[0.22.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.21.0...v0.22.0
+[0.21.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.20.0...v0.21.0
+[0.20.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.19.0...v0.20.0
+[0.19.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.18.0...v0.19.0
+[0.18.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.17.0...v0.18.0
+[0.17.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.16.0...v0.17.0
+[0.16.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.15.0...v0.16.0
+[0.15.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.14.0...v0.15.0
+[0.14.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jma49/Open-CR-Agent/compare/v0.4.0...v0.5.0

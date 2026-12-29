@@ -10,7 +10,7 @@
   },
   "tier": "trivial",
   "verdict": "approved",
-  "summary": "Nothing was reviewed: no reviewer covered or finished any selected file.",
+  "summary": "Nothing was reviewed: 1 review task(s) failed. The first error: model unavailable",
   "coverage": [
     {
       "path": "a.ts",
@@ -86,6 +86,7 @@
     "costUsd": 0
   },
   "warnings": [],
+  "linkedTasks": [],
   "anchoring": {
     "byMethod": {
       "hunk": 0,
@@ -99,7 +100,7 @@
   },
   "provenance": {
     "ocraVersion": "<version>",
-    "promptHash": "b9dfa2581504f18c",
+    "promptHash": "32a9ae721cad405a",
     "configHash": "a8df404aed89c340",
     "sampling": {},
     "agents": {
@@ -126,6 +127,12 @@
       },
       "helper": {
         "tier": "light"
+      },
+      "writer": {
+        "tier": "standard"
+      },
+      "fixer": {
+        "tier": "standard"
       }
     }
   }

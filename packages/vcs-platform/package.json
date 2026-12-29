@@ -1,6 +1,6 @@
 {
   "name": "@open-cr-agent/vcs-platform",
-  "version": "0.7.0",
+  "version": "0.33.1",
   "description": "What Open-CR-Agent's code review platform adapters share: the review summary, its state, and who may command ocra",
   "keywords": [
     "code-review",
@@ -11,10 +11,10 @@
   "homepage": "https://ocracloud.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jma49/Open-CR-Agent.git",
+    "url": "git+https://github.com/ocrahq/Open-CR-Agent.git",
     "directory": "packages/vcs-platform"
   },
-  "bugs": "https://github.com/jma49/Open-CR-Agent/issues",
+  "bugs": "https://github.com/ocrahq/Open-CR-Agent/issues",
   "engines": {
     "node": ">=22.19"
   },
@@ -38,7 +38,7 @@
     "!dist/**/*.map"
   ],
   "dependencies": {
-    "@open-cr-agent/core": "0.7.0",
+    "@open-cr-agent/core": "0.33.1",
     "micromark": "^4.0.3",
     "micromark-extension-gfm-table": "^2.1.2",
     "zod": "^4.6.6"

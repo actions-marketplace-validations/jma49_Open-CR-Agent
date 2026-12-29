@@ -2,9 +2,11 @@ import type { z } from "zod";
 import type { AppliedSampling, Usage } from "../contracts.js";
 import type { ChangeRequest, Finding, PriorFinding } from "../domain.js";
 import type { JudgeDecisions } from "../judge/judge.js";
+import type { LearningUse } from "../knowledge/learning.js";
 import type { SkippedCell } from "../matrix/matrix.js";
 import type { RememberedEntry } from "../memory/memory.js";
 import type { RefutedFinding } from "../verify/verify.js";
+import type { Walkthrough } from "../walkthrough/walkthrough.js";
 import { REPORT_VERSION, type reportOutputSchema } from "./output-schema.js";
 import type { AgentProvenance, RunProvenance } from "./provenance.js";
 import type { AnchoringSummary, CoverageEntry, ReviewReport, TaskOutcome } from "./report.js";
@@ -39,9 +41,48 @@ export function toReportOutput(report: ReviewReport): ReportOutput {
     warnings: [...report.warnings],
   };
   if (report.scope) output.scope = outputScope(report.scope);
+  if (report.learnings) output.learnings = report.learnings.map(outputLearning);
+  if (report.projectDocs) {
+    output.projectDocs = report.projectDocs.map((d) => ({ ...d, bundles: [...d.bundles] }));
+  }
+  if (report.linkedTasks) {
+    output.linkedTasks = report.linkedTasks.map((t) => ({ ...t, labels: [...t.labels] }));
+  }
+  if (report.analyzerEvidence) {
+    output.analyzerEvidence = report.analyzerEvidence.map((e) => ({
+      tool: e.tool,
+      ...(e.version ? { version: e.version } : {}),
+      results: e.results,
+      bundles: [...e.bundles],
+    }));
+  }
   if (report.judgement) output.judgement = outputJudgement(report.judgement);
+  if (report.fixes) {
+    const { asked, proposed, rejected } = report.fixes;
+    output.fixes = {
+      asked,
+      proposed,
+      rejected: rejected.map(({ fingerprint, reason }) => ({ fingerprint, reason })),
+    };
+  }
+  if (report.walkthrough) output.walkthrough = outputWalkthrough(report.walkthrough);
+  if (report.mergeChecks) {
+    output.mergeChecks = report.mergeChecks.map(({ id, instruction, outcome, reason }) => ({
+      id,
+      instruction,
+      outcome,
+      reason,
+    }));
+  }
   if (report.anchoring) output.anchoring = outputAnchoring(report.anchoring);
   if (report.spendLimit) output.spendLimit = outputSpendLimit(report.spendLimit);
+  if (report.inline) {
+    const { held, ...policy } = report.inline;
+    output.inline = {
+      ...policy,
+      held: held.map(({ fingerprint, reason }) => ({ fingerprint, reason })),
+    };
+  }
   if (report.provenance) output.provenance = outputProvenance(report.provenance);
   if (report.rereview) {
     const r = report.rereview;
@@ -54,6 +95,26 @@ export function toReportOutput(report: ReviewReport): ReportOutput {
     };
   }
   return output;
+}
+
+function outputWalkthrough(w: Walkthrough): Output<"walkthrough"> {
+  return {
+    overview: w.overview,
+    groups: w.groups.map((g) => ({ title: g.title, files: [...g.files], note: g.note })),
+    ...(w.diagram ? { diagram: w.diagram } : {}),
+  };
+}
+
+function outputLearning(l: LearningUse): Output<"learnings">[number] {
+  return {
+    id: l.id,
+    title: l.title,
+    critical: l.critical,
+    ...(l.source
+      ? { source: { kind: l.source.kind, ...(l.source.ref ? { ref: l.source.ref } : {}) } }
+      : {}),
+    bundles: [...l.bundles],
+  };
 }
 
 function outputChangeRequest(c: ChangeRequest): Output<"changeRequest"> {
@@ -90,6 +151,7 @@ function outputFinding(f: Finding): OutputFinding {
   };
   if (f.lineRange) output.lines = { start: f.lineRange.start, end: f.lineRange.end };
   if (f.suggestion !== undefined) output.suggestion = f.suggestion;
+  if (f.rule) output.rule = { kind: f.rule.kind, id: f.rule.id };
   if (f.fix) {
     output.fix = {
       startLine: f.fix.startLine,
@@ -98,6 +160,7 @@ function outputFinding(f: Finding): OutputFinding {
     };
   }
   if (f.lowConfidence) output.lowConfidence = true;
+  if (f.preExisting) output.preExisting = true;
   output.provenance =
     f.provenance.model === undefined
       ? { task: f.provenance.task }
@@ -131,8 +194,10 @@ function outputTask(t: TaskOutcome): Output<"tasks">[number] {
     durationMs: t.durationMs,
     usage: outputUsage(t.usage),
     ...(t.error === undefined ? {} : { error: t.error }),
+    ...(t.quota === undefined ? {} : { quota: t.quota }),
     ...(t.ended === undefined ? {} : { ended: t.ended }),
     ...(t.reusedFrom === undefined ? {} : { reusedFrom: t.reusedFrom }),
+    ...(t.wrapUp === undefined ? {} : { wrapUp: { findings: t.wrapUp.findings } }),
   };
 }
 
@@ -202,6 +267,7 @@ function outputProvenance(p: RunProvenance): Output<"provenance"> {
     ...(p.rules
       ? {
           rules: p.rules.map((r) => ({
+            ...(r.id ? { id: r.id } : {}),
             path: [...r.path],
             rule: r.rule,
             ...(r.source ? { source: r.source } : {}),

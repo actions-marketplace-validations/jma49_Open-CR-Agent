@@ -1,4 +1,4 @@
-import type { ReviewSource } from "@open-cr-agent/cloud-contract";
+import type { ReviewSource, ReviewUpload, SharedTestEvidence } from "@open-cr-agent/cloud-contract";
 import { errorMessage, type MemoryEntry, type ReviewReport } from "@open-cr-agent/core";
 import type { Output } from "../io/output.js";
 import { MachineSecretError } from "../io/private-file.js";
@@ -6,16 +6,27 @@ import { originRepository } from "../repository-id.js";
 import { readAccountSalt, saveAccountSalt } from "./account-salt.js";
 import { CloudClient, type CloudSessionLost, sessionLostReason } from "./client.js";
 import type { CloudDeps } from "./deps.js";
-import { sharedFindings } from "./findings.js";
+import { type SharedFindings, sharedFindings, sharedOutcomes } from "./findings.js";
+import { sharedLinkedTasks } from "./linked-tasks.js";
 import { accountHasMemory, fetchAccountMemory } from "./memory.js";
+import { sharedMergeChecks } from "./merge-checks.js";
+import { sharedRepo } from "./repo-name.js";
+import { sharedRuleTexts } from "./rule-texts.js";
 import { hasSharingConsent, saveSharingConsent } from "./sharing-consent.js";
+import { sharedTests, type TestProjection } from "./test-evidence.js";
+import { sharedTrace } from "./trace.js";
 import { repoHash, uploadOf, uploadReview } from "./upload.js";
+import { sharedWalkthrough } from "./walkthrough.js";
 
 // What a signed-in review takes from ocra Cloud before it runs (ADR-0028):
 // the repository's hash, whether to share findings, and the findings the
 // account remembers for the repository.
 
 export type CloudReview = {
+  projection?: TestProjection;
+  schedule?: SharedTestEvidence;
+  // The repository as hashed: `https://host/owner/repo` (repository-id.ts).
+  repository: string;
   repoHash: string;
   // The account answered a salt, the server's signal that it shares
   // findings, and this machine agreed to send them (sharing-consent.ts).
@@ -81,7 +92,7 @@ async function prepare(
     warn(
       `could not read your ocra Cloud account (${errorMessage(error)}); this review sends no findings and applies no account memory`,
     );
-    return { repoHash: hash, shareFindings: false, memory: [] };
+    return { repository: id, repoHash: hash, shareFindings: false, memory: [] };
   }
   await keepAccountSalt(deps.credentialsPath, salt, warn);
   const hash = await repoHash(id, deps.credentialsPath, salt ?? undefined);
@@ -93,7 +104,7 @@ async function prepare(
         "your ocra Cloud account remembers findings, but applies them only while it shares findings (Settings in ocra Cloud); this review applies the repository's memory alone",
       );
     }
-    return { repoHash: hash, shareFindings: false, memory: [] };
+    return { repository: id, repoHash: hash, shareFindings: false, memory: [] };
   }
   const consented = await hasSharingConsent(deps.credentialsPath);
   if (!consented) {
@@ -102,6 +113,7 @@ async function prepare(
     );
   }
   return {
+    repository: id,
     repoHash: hash,
     shareFindings: consented,
     memory: await fetchAccountMemory(deps, hash, warn),
@@ -140,6 +152,58 @@ async function keepAccountSalt(
   }
 }
 
+/** What a review sends: the counts, and what goes with a change request or the findings. */
+export function cloudUpload(
+  report: ReviewReport,
+  cloud: Pick<CloudReview, "repository" | "repoHash" | "shareFindings">,
+  run: {
+    source: ReviewSource;
+    durationMs: number;
+    changeRequestNumber?: number;
+    shareRepoName?: boolean;
+  },
+): { upload: ReviewUpload; shared?: SharedFindings } {
+  const number = run.changeRequestNumber;
+  const changeRequest = number === undefined ? undefined : { repository: cloud.repository, number };
+  const counts = uploadOf(report, run.source, cloud.repoHash, run.durationMs, changeRequest);
+  const walkthrough =
+    cloud.shareFindings && report.walkthrough ? sharedWalkthrough(report.walkthrough) : undefined;
+  const linkedTasks =
+    changeRequest && report.linkedTasks
+      ? sharedLinkedTasks(report.linkedTasks, cloud.shareFindings)
+      : undefined;
+  // Which learnings applied is named like the files, so with a pull or
+  // merge request's identity (ADR-0038) or with the findings.
+  const learnings =
+    changeRequest || cloud.shareFindings ? (report.learnings ?? []).map((l) => l.id) : undefined;
+  const mergeChecks =
+    changeRequest && report.mergeChecks
+      ? sharedMergeChecks(report.mergeChecks, cloud.shareFindings)
+      : undefined;
+  // Which earlier findings were fixed or dismissed is named like the findings.
+  const outcomes =
+    cloud.shareFindings && counts.outcomes
+      ? { outcomes: { ...counts.outcomes, ...sharedOutcomes(report) } }
+      : {};
+  // The trace names files, findings and why each was dropped, like the findings.
+  const trace = cloud.shareFindings && report.trace ? sharedTrace(report.trace) : undefined;
+  const shared = cloud.shareFindings ? sharedFindings(report) : undefined;
+  const provenance = shared && sharedRuleTexts(report, shared.findings);
+  const repo = run.shareRepoName ? sharedRepo(cloud.repository) : undefined;
+  const upload = {
+    ...counts,
+    ...(repo ? { repo } : {}),
+    ...outcomes,
+    ...(walkthrough ? { walkthrough } : {}),
+    ...(linkedTasks ? { linkedTasks } : {}),
+    ...(learnings ? { learnings } : {}),
+    ...(mergeChecks ? { mergeChecks } : {}),
+    ...(trace ? { trace } : {}),
+    ...(provenance ? { provenance } : {}),
+  };
+  return shared ? { upload, shared } : { upload };
+}
+
 /** Sends the counts, and the findings when the account shares them. */
 export async function sendToCloud(
   report: ReviewReport,
@@ -148,12 +212,34 @@ export async function sendToCloud(
   run: {
     source: ReviewSource;
     durationMs: number;
+    changeRequestNumber?: number;
+    shareRepoName?: boolean;
+    evidence?: { root: string; exclude: readonly string[] };
     err: Output;
     warn: (message: string) => void;
   },
 ): Promise<void> {
-  const upload = uploadOf(report, run.source, cloud.repoHash, run.durationMs);
-  const shared = cloud.shareFindings ? sharedFindings(report) : undefined;
+  const { upload, shared } = cloudUpload(report, cloud, run);
+  if (
+    run.evidence &&
+    shared &&
+    cloud.shareFindings &&
+    upload.pullRequest &&
+    deps.env.OCRA_SHARE_TEST_EVIDENCE === "1"
+  ) {
+    const evidence = await sharedTests(report, cloud.repository, run.evidence, cloud);
+    if (evidence) {
+      const scheduled = cloud.schedule;
+      const receipt = scheduled?.firstPass;
+      const suggestion = receipt && scheduled.suggestions[receipt.index];
+      const index =
+        suggestion && evidence.baseSha === scheduled.baseSha
+          ? evidence.suggestions.findIndex((s) => JSON.stringify(s) === JSON.stringify(suggestion))
+          : -1;
+      upload.pullRequest.testEvidence =
+        receipt && index >= 0 ? { ...evidence, firstPass: { ...receipt, index } } : evidence;
+    }
+  }
   const sent = await uploadReview(upload, deps, run.warn, shared?.findings);
   if (!sent) return;
   if (sent.findings > 0) {

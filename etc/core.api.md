@@ -32,11 +32,16 @@ export type AgentEvent = {
     type: "done";
     taskId: string;
     ended?: IncompleteEnding;
+    wrapUp?: {
+        findings: number;
+    };
+    refusedFindings?: string[];
 } | {
     type: "error";
     taskId: string;
     error: string;
     retryable: boolean;
+    quota?: QuotaStop;
 };
 
 // @public (undocumented)
@@ -54,10 +59,12 @@ export interface AgentProvenance {
 }
 
 // @public (undocumented)
-export type AgentRole = "verifier" | "judge" | "helper";
+export type AgentRole = "verifier" | "judge" | "helper" | "writer" | "fixer";
 
 // @public (undocumented)
 export interface AgentRuntime {
+    // (undocumented)
+    readonly agent?: string;
     // (undocumented)
     appliedTo?(agent: string): AppliedSettings | undefined;
     // (undocumented)
@@ -70,6 +77,8 @@ export interface AgentRuntime {
     runTask(spec: AgentTaskSpec, signal: AbortSignal): AsyncIterable<AgentEvent>;
     // (undocumented)
     readonly sampling?: AppliedSampling;
+    // (undocumented)
+    readonly toolsets?: true;
 }
 
 // @public (undocumented)
@@ -82,11 +91,15 @@ export interface AgentTaskSpec {
     // (undocumented)
     effort?: Effort;
     // (undocumented)
+    firstAnswerUsuallyFinal?: boolean;
+    // (undocumented)
     models?: readonly string[];
     // (undocumented)
     modelTier: ModelTier;
     // (undocumented)
     reviewer: string;
+    // (undocumented)
+    sharedPrefixes?: readonly number[];
     // (undocumented)
     systemPrompt: string;
     // (undocumented)
@@ -94,7 +107,21 @@ export interface AgentTaskSpec {
     // (undocumented)
     timeoutMs: number;
     // (undocumented)
+    toolset?: TaskToolset;
+    // (undocumented)
     userPrompt: string;
+}
+
+// @public (undocumented)
+export interface AnalyzerEvidenceUse {
+    // (undocumented)
+    bundles: string[];
+    // (undocumented)
+    results: number;
+    // (undocumented)
+    tool: string;
+    // (undocumented)
+    version?: string;
 }
 
 // @public (undocumented)
@@ -150,6 +177,8 @@ export interface AttemptError {
 // @public (undocumented)
 export interface AttemptOutcome {
     // (undocumented)
+    atContextWindow?: true;
+    // (undocumented)
     atStepCap?: true;
     // (undocumented)
     error?: AttemptError;
@@ -157,6 +186,8 @@ export interface AttemptOutcome {
     findings: unknown[];
     // (undocumented)
     read?: string[];
+    // (undocumented)
+    refusedFindings?: string[];
     // (undocumented)
     resumed?: true;
     // (undocumented)
@@ -171,18 +202,30 @@ export interface AttemptOutcome {
     unreadMessages?: number;
     // (undocumented)
     usage: Usage;
+    // (undocumented)
+    wrappedUp?: WrapUpOutcome;
 }
 
 // @public (undocumented)
 export interface AttemptRecord {
     // (undocumented)
+    ending?: "done" | IncompleteEnding | "error";
+    // (undocumented)
     model: string;
+    // (undocumented)
+    ms?: number;
     // (undocumented)
     read: string[];
     // (undocumented)
     searched: string[];
     // (undocumented)
+    steps?: number;
+    // (undocumented)
     text: string;
+    // (undocumented)
+    tools?: Record<string, number>;
+    // (undocumented)
+    usage?: Usage;
 }
 
 // @public (undocumented)
@@ -196,6 +239,15 @@ export interface BootstrapContext<Settings = unknown> {
 }
 
 // @public (undocumented)
+const brand: unique symbol;
+
+// @public (undocumented)
+export const CALL_FAILURES: readonly ["timeout", "quota", "refused", "unavailable", "invalid_output", "unknown"];
+
+// @public (undocumented)
+export type CallFailure = (typeof CALL_FAILURES)[number];
+
+// @public (undocumented)
 export class ChainRunner {
     constructor(models: ModelChains, attempts: ModelAttempts);
     // (undocumented)
@@ -205,9 +257,62 @@ export class ChainRunner {
 }
 
 // @public (undocumented)
+export interface ChangeAnalyzer {
+    // (undocumented)
+    analyze(files: readonly SourceFile[], signal: AbortSignal): Promise<SarifLog>;
+    // (undocumented)
+    name: string;
+}
+
+// @public (undocumented)
+export interface ChangeChecks {
+    // (undocumented)
+    failed: FailedCheck[];
+    // (undocumented)
+    pending: boolean;
+}
+
+// @public (undocumented)
+export interface ChangeCommit {
+    // (undocumented)
+    files: readonly {
+        path: string;
+        content: string;
+        created: boolean;
+        executable: boolean;
+    }[];
+    // (undocumented)
+    mergeParent?: string;
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    parent: string;
+}
+
+// @public (undocumented)
+export interface ChangeConflicts {
+    // (undocumented)
+    files: ConflictedFile[];
+    // (undocumented)
+    mergeParent: string;
+    // (undocumented)
+    other: string[];
+}
+
+// @public (undocumented)
 export interface ChangeRequest {
     // (undocumented)
     baseSha: string;
+    // (undocumented)
+    branch?: string;
+    // (undocumented)
+    declined?: {
+        by: string;
+        fingerprint: string;
+        title: string;
+        file: string;
+        reason: string;
+    }[];
     // (undocumented)
     description: string;
     // (undocumented)
@@ -220,8 +325,17 @@ export interface ChangeRequest {
         reason: string;
     };
     // (undocumented)
+    remember?: {
+        by: string;
+        note: string;
+        ref: string;
+    }[];
+    // (undocumented)
     title: string;
 }
+
+// @public (undocumented)
+export function clip(text: string, max: number): string;
 
 // @public (undocumented)
 export interface CodeMatch {
@@ -234,10 +348,23 @@ export interface CodeMatch {
 }
 
 // @public (undocumented)
+export type CommitResult = {
+    committed: true;
+    sha: string;
+} | {
+    committed: false;
+    outcome: "head_moved" | "not_writable";
+    reason: string;
+};
+
+// @public (undocumented)
 export class CompletionError extends OcraError {
     constructor(message: string, usage: Usage, options?: {
         cause?: unknown;
+        failure?: CallFailure;
     });
+    // (undocumented)
+    readonly failure: CallFailure;
     // (undocumented)
     readonly usage: Usage;
 }
@@ -251,6 +378,8 @@ export interface CompletionRequest {
     // (undocumented)
     models?: readonly string[];
     // (undocumented)
+    sharedPrefixes?: readonly number[];
+    // (undocumented)
     system: string;
     // (undocumented)
     tier: ModelTier;
@@ -262,6 +391,8 @@ export interface CompletionRequest {
 
 // @public (undocumented)
 export interface CompletionResult {
+    // (undocumented)
+    model?: string;
     // (undocumented)
     text: string;
     // (undocumented)
@@ -282,6 +413,18 @@ export interface ConfigureContext<Settings = unknown> extends BootstrapContext<S
     registerTool(tool: ToolDefinition): void;
     // (undocumented)
     registerVcs(name: string, factory: VcsFactory): void;
+}
+
+// @public (undocumented)
+export interface ConflictedFile {
+    // (undocumented)
+    executable: boolean;
+    // (undocumented)
+    markerSize: number;
+    // (undocumented)
+    merged: string;
+    // (undocumented)
+    path: string;
 }
 
 // @public (undocumented)
@@ -314,13 +457,17 @@ export function coverageGaps(run: {
 // @public (undocumented)
 export interface CustomProvider {
     // (undocumented)
+    api?: "openai" | "anthropic";
+    // (undocumented)
     apiKeyEnv?: string;
     // (undocumented)
     baseUrl: string;
     // (undocumented)
     effort?: "openai" | "openrouter";
     // (undocumented)
-    models: Readonly<Record<string, ModelPrice>>;
+    models: Readonly<Record<string, ProviderModel>>;
+    // (undocumented)
+    toolCalls?: "api" | "text";
 }
 
 // @public (undocumented)
@@ -377,6 +524,9 @@ export type Env = Readonly<Record<string, string | undefined>>;
 export function errorMessage(error: unknown): string;
 
 // @public (undocumented)
+export function estimateTokens(text: string | number): number;
+
+// @public (undocumented)
 export type ExclusionReason = z.infer<typeof exclusionReasonSchema>;
 
 // @public (undocumented)
@@ -395,6 +545,17 @@ export function exploredBy(uses: readonly ToolUse[]): {
     read: string[];
     searched: string[];
 };
+
+// @public (undocumented)
+export interface FailedCheck {
+    // (undocumented)
+    log: string;
+    // (undocumented)
+    name: string;
+}
+
+// @public (undocumented)
+export function fetchFailure(error: unknown): string;
 
 // @public (undocumented)
 export type FileChangeKind = "added" | "modified" | "deleted" | "renamed";
@@ -420,6 +581,14 @@ export interface FileDiff {
 }
 
 // @public (undocumented)
+export interface FileSymbols {
+    // (undocumented)
+    definitions: readonly SymbolDefinition[];
+    // (undocumented)
+    uses: ReadonlyMap<string, readonly number[]>;
+}
+
+// @public (undocumented)
 export interface Finding extends ReportedFinding {
     // (undocumented)
     anchor: {
@@ -438,6 +607,8 @@ export interface Finding extends ReportedFinding {
     // (undocumented)
     lowConfidence?: boolean;
     // (undocumented)
+    preExisting?: true;
+    // (undocumented)
     provenance: FindingProvenance;
     // (undocumented)
     quote?: QuoteSignature;
@@ -450,6 +621,12 @@ export interface Finding extends ReportedFinding {
     // (undocumented)
     verification?: Verification;
 }
+
+// @public (undocumented)
+export const FINDING_FATES: readonly ["kept", "outside_review", "refuted", "merged", "dropped", "filtered"];
+
+// @public (undocumented)
+export type FindingFate = (typeof FINDING_FATES)[number];
 
 // @public (undocumented)
 export interface FindingFix {
@@ -470,6 +647,18 @@ export interface FindingProvenance {
 }
 
 // @public (undocumented)
+export type FindingRule = z.infer<typeof findingRuleSchema>;
+
+// @public (undocumented)
+const findingRuleSchema: z.ZodObject<{
+    kind: z.ZodEnum<{
+        learning: "learning";
+        rule: "rule";
+    }>;
+    id: z.ZodString;
+}, z.core.$strip>;
+
+// @public (undocumented)
 export type FindingStatus = z.infer<typeof findingStatusSchema>;
 
 // @public (undocumented)
@@ -477,6 +666,32 @@ const findingStatusSchema: z.ZodEnum<{
     new: "new";
     unfixed: "unfixed";
 }>;
+
+// @public (undocumented)
+export const FIX_REJECTIONS: readonly ["declined", "failed", "stale", "unchanged", "unsafe", "too_large", "no_parser", "syntax"];
+
+// @public (undocumented)
+export type FixRejection = (typeof FIX_REJECTIONS)[number];
+
+// @public (undocumented)
+export interface FixSummary {
+    // (undocumented)
+    asked: number;
+    // (undocumented)
+    proposed: number;
+    // (undocumented)
+    rejected: {
+        fingerprint: string;
+        reason: FixRejection;
+        cause?: CallFailure;
+    }[];
+}
+
+// @public (undocumented)
+export const GUIDELINE_SCOPES: readonly ["all", "matched", "reviewer"];
+
+// @public (undocumented)
+export type GuidelineScope = (typeof GUIDELINE_SCOPES)[number];
 
 // @public (undocumented)
 export interface Hunk {
@@ -495,10 +710,33 @@ export interface Hunk {
 }
 
 // @public (undocumented)
-const INCOMPLETE_ENDINGS: readonly ["step_cap", "stopped_early"];
+const INCOMPLETE_ENDINGS: readonly ["step_cap", "context_window", "stopped_early"];
 
 // @public (undocumented)
 export type IncompleteEnding = (typeof INCOMPLETE_ENDINGS)[number];
+
+// @public (undocumented)
+export const INLINE_HOLD_REASONS: readonly ["below_floor", "over_cap"];
+
+// @public (undocumented)
+export type InlineHoldReason = (typeof INLINE_HOLD_REASONS)[number];
+
+// @public (undocumented)
+export interface InlinePolicy {
+    // (undocumented)
+    maxComments?: number;
+    // (undocumented)
+    minSeverity?: Severity;
+}
+
+// @public (undocumented)
+export interface InlineSelection extends InlinePolicy {
+    // (undocumented)
+    held: {
+        fingerprint: string;
+        reason: InlineHoldReason;
+    }[];
+}
 
 // @public (undocumented)
 export function isBlocking(run: {
@@ -514,6 +752,9 @@ export function isIncompleteReview(run: {
 
 // @public (undocumented)
 export function isOcraError(error: unknown, code?: OcraErrorCode): error is OcraError;
+
+// @public (undocumented)
+export function isOptionalContext(value: string): value is OptionalContext;
 
 // @public (undocumented)
 export function isUnfinished(entry: CoverageEntry): boolean;
@@ -545,6 +786,48 @@ export interface JudgeDecisions {
 export type Language = "typescript" | "python" | "go" | "java";
 
 // @public (undocumented)
+export interface Learning {
+    // (undocumented)
+    body: string;
+    // (undocumented)
+    critical: boolean;
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    keywords: readonly string[];
+    // (undocumented)
+    paths: readonly string[];
+    // (undocumented)
+    source?: LearningSource;
+    // (undocumented)
+    symbols: readonly string[];
+    // (undocumented)
+    title: string;
+}
+
+// @public (undocumented)
+export interface LearningSource {
+    // (undocumented)
+    kind: string;
+    // (undocumented)
+    ref?: string;
+}
+
+// @public (undocumented)
+export interface LearningUse {
+    // (undocumented)
+    bundles: string[];
+    // (undocumented)
+    critical: boolean;
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    source?: LearningSource;
+    // (undocumented)
+    title: string;
+}
+
+// @public (undocumented)
 export type LineRange = z.infer<typeof lineRangeSchema>;
 
 // @public (undocumented)
@@ -554,7 +837,69 @@ const lineRangeSchema: z.ZodObject<{
 }, z.core.$strip>;
 
 // @public (undocumented)
+export const LINKED_TASK_LIMITS: {
+    readonly tasks: 3;
+    readonly title: 300;
+    readonly subtaskTitle: 120;
+    readonly body: 4000;
+    readonly parentBody: 1500;
+    readonly subtasks: 10;
+    readonly labels: 10;
+};
+
+// @public (undocumented)
+export interface LinkedTask {
+    // (undocumented)
+    body: string;
+    // (undocumented)
+    key: string;
+    // (undocumented)
+    labels: readonly string[];
+    // (undocumented)
+    parent?: {
+        key: string;
+        title: string;
+        body: string;
+    };
+    // (undocumented)
+    state?: TaskState;
+    // (undocumented)
+    subtasks: readonly {
+        key: string;
+        title: string;
+        state?: TaskState;
+    }[];
+    // (undocumented)
+    title: string;
+    // (undocumented)
+    tracker: TaskTracker;
+    // (undocumented)
+    url?: string;
+}
+
+// @public (undocumented)
+export interface LinkedTaskUse {
+    // (undocumented)
+    cut: boolean;
+    // (undocumented)
+    key: string;
+    // (undocumented)
+    labels: string[];
+    // (undocumented)
+    state?: TaskState;
+    // (undocumented)
+    title: string;
+    // (undocumented)
+    tracker: TaskTracker;
+    // (undocumented)
+    url?: string;
+}
+
+// @public (undocumented)
 export const MAX_AGENT_STEPS = 30;
+
+// @public (undocumented)
+export const MAX_QUOTA_WAIT_MS = 90000;
 
 // @public (undocumented)
 export type MemoryEntry = z.infer<typeof memoryEntrySchema>;
@@ -572,6 +917,55 @@ const memoryEntrySchema: z.ZodObject<{
 export type MemorySource = "repository" | "account";
 
 // @public (undocumented)
+export type Mention = {
+    asked: true;
+    by: string;
+    question: string;
+    thread: readonly {
+        author: string;
+        body: string;
+    }[];
+    on?: {
+        path: string;
+        line?: number;
+    };
+    answer(text: string): Promise<void>;
+} | {
+    asked: false;
+    reason: string;
+};
+
+// @public (undocumented)
+export interface MentionRef {
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    inline?: boolean;
+}
+
+// @public (undocumented)
+export const MERGE_CHECK_OUTCOMES: readonly ["passed", "failed", "inconclusive"];
+
+// @public (undocumented)
+export interface MergeCheck {
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    instruction: string;
+}
+
+// @public (undocumented)
+export type MergeCheckOutcome = (typeof MERGE_CHECK_OUTCOMES)[number];
+
+// @public (undocumented)
+export interface MergeCheckResult extends MergeCheck {
+    // (undocumented)
+    outcome: MergeCheckOutcome;
+    // (undocumented)
+    reason: string;
+}
+
+// @public (undocumented)
 export const MODEL_TIERS: readonly ["top", "standard", "light"];
 
 // @public (undocumented)
@@ -583,7 +977,7 @@ export interface ModelAttempts {
     // (undocumented)
     refuse?(chain: readonly string[], own: boolean): OcraError | undefined;
     // (undocumented)
-    task(model: string, spec: AgentTaskSpec, signal: AbortSignal, onUsage: (spent: Usage) => void): Promise<AttemptOutcome>;
+    task(model: string, spec: AgentTaskSpec, signal: AbortSignal, onUsage: (spent: Usage) => void, limits: RateLimits): Promise<TaskAttempt>;
 }
 
 // @public (undocumented)
@@ -642,10 +1036,19 @@ export interface OcraPlugin<Settings = unknown> {
 }
 
 // @public (undocumented)
+export const OPTIONAL_CONTEXT: readonly ["description", "changed_files", "linked_tasks", "guidelines", "rules", "accepted", "learnings", "project_docs", "callers", "analyzer"];
+
+// @public (undocumented)
+export type OptionalContext = (typeof OPTIONAL_CONTEXT)[number];
+
+// @public (undocumented)
 export type OutputFinding = ReportOutput["findings"][number];
 
 // @public (undocumented)
 export type OutputPriorFinding = NonNullable<ReportOutput["rereview"]>["fixed"][number];
+
+// @public (undocumented)
+export function parseJson(text: string): unknown;
 
 // @public (undocumented)
 export function parseModel(model: string): ModelRef;
@@ -655,6 +1058,12 @@ export function parseQuotaError(message: string, statusCode?: number): QuotaErro
 
 // @public (undocumented)
 export function parseSarifLog(text: string): SarifLog;
+
+// @public (undocumented)
+export function parseTextToolCalls(answer: string): {
+    text: string;
+    calls: TextToolCall[];
+};
 
 // @public (undocumented)
 export const performanceReviewerPlugin: OcraPlugin;
@@ -769,6 +1178,36 @@ export interface PriorReview {
 }
 
 // @public (undocumented)
+export const PROJECT_DOC_LIMITS: {
+    readonly given: 3;
+    readonly listed: 10;
+    readonly sectionChars: 3000;
+};
+
+// @public (undocumented)
+export interface ProjectDoc {
+    // (undocumented)
+    path: string;
+    // (undocumented)
+    text: string;
+}
+
+// @public (undocumented)
+export interface ProjectDocUse {
+    // (undocumented)
+    bundles: string[];
+    // (undocumented)
+    heading: string;
+    // (undocumented)
+    path: string;
+}
+
+// @public (undocumented)
+type PromptText = string & {
+    readonly [brand]: "PromptText";
+};
+
+// @public (undocumented)
 export interface ProvenanceInput {
     // (undocumented)
     accountSettings?: {
@@ -780,6 +1219,12 @@ export interface ProvenanceInput {
     ocraVersion: string;
     // (undocumented)
     sampling?: Sampling;
+}
+
+// @public (undocumented)
+export interface ProviderModel extends ModelPrice {
+    // (undocumented)
+    contextWindow?: number;
 }
 
 // @public (undocumented)
@@ -802,6 +1247,9 @@ export interface ProxyEnv {
 }
 
 // @public (undocumented)
+const QUOTA_STOPS: readonly ["daily_limit", "rate_limit"];
+
+// @public (undocumented)
 export interface QuotaError {
     // (undocumented)
     daily: boolean;
@@ -810,11 +1258,41 @@ export interface QuotaError {
 }
 
 // @public (undocumented)
+export type QuotaStop = (typeof QUOTA_STOPS)[number];
+
+// @public (undocumented)
 export interface QuoteSignature {
     // (undocumented)
     hash: string;
     // (undocumented)
     lines: number;
+}
+
+// @public (undocumented)
+export interface RateLimits {
+    // (undocumented)
+    waitOut(quota: QuotaError): Promise<boolean>;
+}
+
+// @public (undocumented)
+export const readTools: readonly ToolDefinition[];
+
+// @public (undocumented)
+export interface Recalibration {
+    // (undocumented)
+    fingerprint: string;
+    // (undocumented)
+    from: Severity;
+    // (undocumented)
+    reason: string;
+    // (undocumented)
+    to: Severity;
+}
+
+// @public (undocumented)
+export interface ReferenceIndex {
+    // (undocumented)
+    usesOf(path: string, name: string): Promise<readonly SymbolReference[] | undefined>;
 }
 
 // @public (undocumented)
@@ -854,6 +1332,13 @@ const reportedFindingSchema: z.ZodObject<{
     body: z.ZodString;
     suggestion: z.ZodOptional<z.ZodString>;
     evidence: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    rule: z.ZodOptional<z.ZodObject<{
+        kind: z.ZodEnum<{
+            learning: "learning";
+            rule: "rule";
+        }>;
+        id: z.ZodString;
+    }, z.core.$strip>>;
 }, z.core.$strip>;
 
 // @public (undocumented)
@@ -908,6 +1393,7 @@ export const reportOutputSchema: z.ZodObject<{
         path: z.ZodString;
         status: z.ZodLiteral<"incomplete">;
         ended: z.ZodEnum<{
+            context_window: "context_window";
             step_cap: "step_cap";
             stopped_early: "stopped_early";
         }>;
@@ -957,8 +1443,16 @@ export const reportOutputSchema: z.ZodObject<{
             replacement: z.ZodString;
         }, z.core.$strict>>;
         evidence: z.ZodArray<z.ZodString>;
+        rule: z.ZodExactOptional<z.ZodObject<{
+            kind: z.ZodEnum<{
+                learning: "learning";
+                rule: "rule";
+            }>;
+            id: z.ZodString;
+        }, z.core.$strict>>;
         code: z.ZodString;
         lowConfidence: z.ZodExactOptional<z.ZodLiteral<true>>;
+        preExisting: z.ZodExactOptional<z.ZodLiteral<true>>;
         provenance: z.ZodExactOptional<z.ZodObject<{
             task: z.ZodString;
             model: z.ZodExactOptional<z.ZodString>;
@@ -982,6 +1476,44 @@ export const reportOutputSchema: z.ZodObject<{
             repository: "repository";
         }>>;
     }, z.core.$strip>>;
+    learnings: z.ZodExactOptional<z.ZodArray<z.ZodObject<{
+        id: z.ZodString;
+        title: z.ZodString;
+        critical: z.ZodBoolean;
+        source: z.ZodExactOptional<z.ZodObject<{
+            kind: z.ZodString;
+            ref: z.ZodExactOptional<z.ZodString>;
+        }, z.core.$strict>>;
+        bundles: z.ZodArray<z.ZodString>;
+    }, z.core.$strict>>>;
+    projectDocs: z.ZodExactOptional<z.ZodArray<z.ZodObject<{
+        path: z.ZodString;
+        heading: z.ZodString;
+        bundles: z.ZodArray<z.ZodString>;
+    }, z.core.$strict>>>;
+    linkedTasks: z.ZodExactOptional<z.ZodArray<z.ZodObject<{
+        tracker: z.ZodEnum<{
+            github: "github";
+            gitlab: "gitlab";
+            jira: "jira";
+            tapd: "tapd";
+        }>;
+        key: z.ZodString;
+        url: z.ZodExactOptional<z.ZodString>;
+        title: z.ZodString;
+        state: z.ZodExactOptional<z.ZodEnum<{
+            closed: "closed";
+            open: "open";
+        }>>;
+        labels: z.ZodArray<z.ZodString>;
+        cut: z.ZodBoolean;
+    }, z.core.$strict>>>;
+    analyzerEvidence: z.ZodExactOptional<z.ZodArray<z.ZodObject<{
+        tool: z.ZodString;
+        version: z.ZodExactOptional<z.ZodString>;
+        results: z.ZodInt;
+        bundles: z.ZodArray<z.ZodString>;
+    }, z.core.$strict>>>;
     judgement: z.ZodExactOptional<z.ZodObject<{
         merged: z.ZodArray<z.ZodObject<{
             kept: z.ZodString;
@@ -1008,6 +1540,42 @@ export const reportOutputSchema: z.ZodObject<{
             reason: z.ZodString;
         }, z.core.$strict>>;
     }, z.core.$strict>>;
+    fixes: z.ZodExactOptional<z.ZodObject<{
+        asked: z.ZodInt;
+        proposed: z.ZodInt;
+        rejected: z.ZodArray<z.ZodObject<{
+            fingerprint: z.ZodString;
+            reason: z.ZodEnum<{
+                declined: "declined";
+                failed: "failed";
+                no_parser: "no_parser";
+                stale: "stale";
+                syntax: "syntax";
+                too_large: "too_large";
+                unchanged: "unchanged";
+                unsafe: "unsafe";
+            }>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>>;
+    walkthrough: z.ZodExactOptional<z.ZodObject<{
+        overview: z.ZodString;
+        groups: z.ZodArray<z.ZodObject<{
+            title: z.ZodString;
+            files: z.ZodArray<z.ZodString>;
+            note: z.ZodString;
+        }, z.core.$strict>>;
+        diagram: z.ZodExactOptional<z.ZodString>;
+    }, z.core.$strict>>;
+    mergeChecks: z.ZodExactOptional<z.ZodArray<z.ZodObject<{
+        id: z.ZodString;
+        instruction: z.ZodString;
+        outcome: z.ZodEnum<{
+            failed: "failed";
+            inconclusive: "inconclusive";
+            passed: "passed";
+        }>;
+        reason: z.ZodString;
+    }, z.core.$strict>>>;
     rereview: z.ZodExactOptional<z.ZodObject<{
         fixed: z.ZodArray<z.ZodObject<{
             fingerprint: z.ZodString;
@@ -1102,7 +1670,12 @@ export const reportOutputSchema: z.ZodObject<{
             timed_out: "timed_out";
         }>;
         error: z.ZodExactOptional<z.ZodString>;
+        quota: z.ZodExactOptional<z.ZodEnum<{
+            daily_limit: "daily_limit";
+            rate_limit: "rate_limit";
+        }>>;
         ended: z.ZodExactOptional<z.ZodEnum<{
+            context_window: "context_window";
             step_cap: "step_cap";
             stopped_early: "stopped_early";
         }>>;
@@ -1116,6 +1689,9 @@ export const reportOutputSchema: z.ZodObject<{
             costUsd: z.ZodNumber;
         }, z.core.$strict>;
         reusedFrom: z.ZodExactOptional<z.ZodString>;
+        wrapUp: z.ZodExactOptional<z.ZodObject<{
+            findings: z.ZodInt;
+        }, z.core.$strict>>;
     }, z.core.$strict>>;
     skipped: z.ZodArray<z.ZodObject<{
         reviewer: z.ZodString;
@@ -1150,6 +1726,21 @@ export const reportOutputSchema: z.ZodObject<{
             total: "total";
         }>>;
     }, z.core.$strict>>;
+    inline: z.ZodExactOptional<z.ZodObject<{
+        minSeverity: z.ZodExactOptional<z.ZodEnum<{
+            critical: "critical";
+            suggestion: "suggestion";
+            warning: "warning";
+        }>>;
+        maxComments: z.ZodExactOptional<z.ZodInt>;
+        held: z.ZodArray<z.ZodObject<{
+            fingerprint: z.ZodString;
+            reason: z.ZodEnum<{
+                below_floor: "below_floor";
+                over_cap: "over_cap";
+            }>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>>;
     provenance: z.ZodExactOptional<z.ZodObject<{
         ocraVersion: z.ZodString;
         promptHash: z.ZodString;
@@ -1183,6 +1774,7 @@ export const reportOutputSchema: z.ZodObject<{
             }>>>;
         }, z.core.$strict>>>;
         rules: z.ZodExactOptional<z.ZodArray<z.ZodObject<{
+            id: z.ZodExactOptional<z.ZodString>;
             path: z.ZodArray<z.ZodString>;
             rule: z.ZodString;
             source: z.ZodExactOptional<z.ZodEnum<{
@@ -1211,6 +1803,7 @@ export type RepoRule = z.infer<typeof repoRuleSchema>;
 
 // @public (undocumented)
 const repoRuleSchema: z.ZodObject<{
+    id: z.ZodOptional<z.ZodString>;
     path: z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>;
     rule: z.ZodString;
 }, z.core.$strip>;
@@ -1245,10 +1838,14 @@ export interface ResumedTask {
 export function review(options: ReviewOptions): Promise<ReviewReport>;
 
 // @public (undocumented)
+export const REVIEW_STAGES: readonly ["select", "bundle", "plan", "review", "filter", "verify", "judge", "fix"];
+
+// @public (undocumented)
 export const REVIEW_TOOLS: {
     readonly readFile: "read_file";
     readonly readDiff: "read_diff";
     readonly codeSearch: "code_search";
+    readonly readLearning: "read_learning";
     readonly reportFinding: "report_finding";
     readonly taskDone: "task_done";
 };
@@ -1260,6 +1857,8 @@ export interface ReviewContext {
     // (undocumented)
     readFile(path: string): Promise<string | undefined>;
     // (undocumented)
+    readLearning?(id: string): string | undefined;
+    // (undocumented)
     searchCode(literal: string): Promise<CodeMatch[]>;
 }
 
@@ -1267,6 +1866,8 @@ export interface ReviewContext {
 export interface ReviewerDefinition {
     // (undocumented)
     category: string;
+    // (undocumented)
+    firstAnswerUsuallyFinal?: boolean;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -1297,11 +1898,18 @@ export type ReviewerOverrides = Readonly<Record<string, ReviewerOverride>>;
 // @public (undocumented)
 export interface ReviewerScope {
     // (undocumented)
+    focus?: {
+        words: ReadonlySet<string>;
+        minTier: RiskTier;
+    };
+    // (undocumented)
     ignore?: readonly string[];
     // (undocumented)
     minTier?: RiskTier;
     // (undocumented)
     requiresGuidelines?: boolean;
+    // (undocumented)
+    span?: "bundle" | "packed" | "change";
 }
 
 // @public (undocumented)
@@ -1309,6 +1917,9 @@ export type ReviewEvent = {
     type: "run_started";
     runId: string;
     changeRequest: ChangeRequest;
+} | {
+    type: "stage_started";
+    stage: ReviewStage;
 } | {
     type: "files_selected";
     selected: number;
@@ -1345,7 +1956,7 @@ export type ReviewEvent = {
 } | {
     type: "finding_dropped";
     taskId: string;
-    reason: "outside_bundle";
+    reason: "outside_review";
     file: string;
     title: string;
 } | {
@@ -1357,9 +1968,29 @@ export type ReviewEvent = {
     type: "task_finished";
     outcome: TaskOutcome;
 } | {
+    type: "coverage_settled";
+    coverage: CoverageEntry[];
+} | {
+    type: "usage_reported";
+    usage: Usage;
+} | {
+    type: "model_called";
+    agent: string;
+    model?: string;
+    ms: number;
+    usage: Usage;
+    failed?: true;
+} | {
+    type: "findings_verified";
+    file: string;
+    kept: Finding[];
+    refuted: string[];
+    settled: string[];
+} | {
     type: "verification_finished";
     checked: number;
     refuted: RefutedFinding[];
+    recalibrated: Recalibration[];
 } | {
     type: "judge_finished";
     verdict: Verdict;
@@ -1373,6 +2004,8 @@ export type ReviewEvent = {
 export interface ReviewLimits {
     // (undocumented)
     concurrency?: number;
+    // (undocumented)
+    contextWindow?: number;
     // (undocumented)
     maxCostUsd?: number;
     // (undocumented)
@@ -1389,6 +2022,8 @@ export interface ReviewMode {
     full?: boolean;
     // (undocumented)
     ultra?: boolean;
+    // (undocumented)
+    without?: readonly OptionalContext[];
 }
 
 // @public (undocumented)
@@ -1396,11 +2031,23 @@ export interface ReviewOptions {
     // (undocumented)
     accountMemory?: readonly MemoryEntry[];
     // (undocumented)
+    analyzers?: readonly ChangeAnalyzer[];
+    // (undocumented)
     effort?: TierEfforts;
+    // (undocumented)
+    guidelineScope?: GuidelineScope;
     // (undocumented)
     identity?: RunIdentity;
     // (undocumented)
+    inline?: InlinePolicy;
+    // (undocumented)
+    learnings?: readonly Learning[];
+    // (undocumented)
     limits?: ReviewLimits;
+    // (undocumented)
+    linkedTasks?: boolean;
+    // (undocumented)
+    mergeChecks?: readonly MergeCheck[];
     // (undocumented)
     mode?: ReviewMode;
     // (undocumented)
@@ -1408,7 +2055,11 @@ export interface ReviewOptions {
     // (undocumented)
     onEvent?: (event: ReviewEvent) => void;
     // (undocumented)
+    projectDocs?: readonly ProjectDoc[];
+    // (undocumented)
     readTrusted?: (path: string) => Promise<string | undefined>;
+    // (undocumented)
+    references?: ReferenceIndex;
     // (undocumented)
     resume?: ResumedRun;
     // (undocumented)
@@ -1424,17 +2075,29 @@ export interface ReviewOptions {
     // (undocumented)
     sarif?: readonly SarifLog[];
     // (undocumented)
+    sarifEvidence?: readonly SarifLog[];
+    // (undocumented)
     selection?: Partial<SelectionPolicy>;
     // (undocumented)
     signal?: AbortSignal;
     // (undocumented)
     stages?: ReviewStages;
     // (undocumented)
+    symbols?: SymbolExtractor;
+    // (undocumented)
+    syntax?: SyntaxChecker;
+    // (undocumented)
+    taskSources?: readonly TaskSource[];
+    // (undocumented)
     vcs: VcsAdapter;
 }
 
 // @public (undocumented)
 export interface ReviewReport {
+    // (undocumented)
+    agent?: string;
+    // (undocumented)
+    analyzerEvidence?: AnalyzerEvidenceUse[];
     // (undocumented)
     anchoring?: AnchoringSummary;
     // (undocumented)
@@ -1449,7 +2112,19 @@ export interface ReviewReport {
     // (undocumented)
     findings: Finding[];
     // (undocumented)
+    fixes?: FixSummary;
+    // (undocumented)
+    inline?: InlineSelection;
+    // (undocumented)
     judgement?: JudgeDecisions;
+    // (undocumented)
+    learnings?: LearningUse[];
+    // (undocumented)
+    linkedTasks?: LinkedTaskUse[];
+    // (undocumented)
+    mergeChecks?: MergeCheckResult[];
+    // (undocumented)
+    projectDocs?: ProjectDocUse[];
     // (undocumented)
     provenance?: RunProvenance;
     // (undocumented)
@@ -1488,21 +2163,34 @@ export interface ReviewReport {
     // (undocumented)
     tier: RiskTier;
     // (undocumented)
+    trace?: ReviewTrace;
+    // (undocumented)
     unverifiedCriticals: number;
     // (undocumented)
     usage: Usage;
     // (undocumented)
     verdict: Verdict;
     // (undocumented)
+    walkthrough?: Walkthrough;
+    // (undocumented)
     warnings: string[];
 }
 
 // @public (undocumented)
+export type ReviewStage = (typeof REVIEW_STAGES)[number];
+
+// @public (undocumented)
 export interface ReviewStages {
+    // (undocumented)
+    fixes?: boolean;
     // (undocumented)
     judge?: boolean;
     // (undocumented)
+    showPreExisting?: boolean;
+    // (undocumented)
     verify?: boolean;
+    // (undocumented)
+    walkthrough?: boolean;
 }
 
 // @public (undocumented)
@@ -1510,6 +2198,22 @@ export type ReviewToolName = (typeof REVIEW_TOOLS)[keyof typeof REVIEW_TOOLS];
 
 // @public (undocumented)
 export const reviewTools: readonly ToolDefinition[];
+
+// @public (undocumented)
+export interface ReviewTrace {
+    // (undocumented)
+    calls: TraceCall[];
+    // (undocumented)
+    findings: TraceFinding[];
+    // (undocumented)
+    ms: number;
+    // (undocumented)
+    stages: TraceStage[];
+    // (undocumented)
+    startedAt: string;
+    // (undocumented)
+    tasks: TraceTask[];
+}
 
 // @public (undocumented)
 export type RiskTier = z.infer<typeof riskTierSchema>;
@@ -1535,7 +2239,34 @@ export type RoleSettings = {
 };
 
 // @public (undocumented)
+export interface RoundNote {
+    // (undocumented)
+    commitSha: string;
+    // (undocumented)
+    fixed: RoundNoteItem[];
+    // (undocumented)
+    left: (RoundNoteItem & {
+        outcome: string;
+        reason?: string;
+    })[];
+    // (undocumented)
+    merge?: boolean;
+}
+
+// @public (undocumented)
+export interface RoundNoteItem {
+    // (undocumented)
+    check?: boolean;
+    // (undocumented)
+    file?: string;
+    // (undocumented)
+    title: string;
+}
+
+// @public (undocumented)
 export interface RuleProvenance {
+    // (undocumented)
+    id?: string;
     // (undocumented)
     path: string[];
     // (undocumented)
@@ -1640,6 +2371,9 @@ const sarifLogSchema: z.ZodObject<{
                     defaultConfiguration: z.ZodOptional<z.ZodObject<{
                         level: z.ZodOptional<z.ZodString>;
                     }, z.core.$loose>>;
+                    properties: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+                        tags: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
+                    }, z.core.$loose>>>;
                 }, z.core.$loose>>>;
             }, z.core.$loose>;
         }, z.core.$loose>;
@@ -1664,6 +2398,9 @@ const sarifLogSchema: z.ZodObject<{
                         }, z.core.$loose>>;
                     }, z.core.$loose>>;
                 }, z.core.$loose>>;
+            }, z.core.$loose>>>;
+            properties: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+                tags: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
             }, z.core.$loose>>>;
         }, z.core.$loose>>>;
     }, z.core.$loose>>;
@@ -1730,12 +2467,70 @@ export type SourcedRule = RepoRule & {
 };
 
 // @public (undocumented)
+export interface SourceFile {
+    // (undocumented)
+    path: string;
+    // (undocumented)
+    text: string;
+}
+
+// @public (undocumented)
 export class SpendLimitReached extends OcraError {
     constructor(maxCostUsd: number);
 }
 
 // @public (undocumented)
+export function squeeze(text: string): string;
+
+// @public (undocumented)
 export function startPlugins(plugins: readonly OcraPlugin[], options?: PluginHostOptions): Promise<PluginRegistry>;
+
+// @public (undocumented)
+export const SYMBOL_KINDS: readonly ["function", "method", "class", "interface", "type", "enum", "module", "variable"];
+
+// @public (undocumented)
+export interface SymbolDefinition {
+    // (undocumented)
+    endLine: number;
+    // (undocumented)
+    kind: SymbolKind;
+    // (undocumented)
+    name: string;
+    // (undocumented)
+    startLine: number;
+}
+
+// @public (undocumented)
+export interface SymbolExtractor {
+    // (undocumented)
+    symbols(path: string, content: string): Promise<FileSymbols | undefined>;
+}
+
+// @public (undocumented)
+export type SymbolKind = (typeof SYMBOL_KINDS)[number];
+
+// @public (undocumented)
+export interface SymbolReference {
+    // (undocumented)
+    line: number;
+    // (undocumented)
+    path: string;
+}
+
+// @public (undocumented)
+export interface SyntaxChecker {
+    // (undocumented)
+    errors(path: string, content: string): Promise<number | undefined>;
+}
+
+// @public (undocumented)
+export const TASK_TRACKERS: readonly ["github", "gitlab", "jira", "tapd"];
+
+// @public (undocumented)
+export interface TaskAttempt extends AttemptOutcome {
+    // (undocumented)
+    wrapUp?(): Promise<AttemptOutcome>;
+}
 
 // @public (undocumented)
 export interface TaskFinding {
@@ -1760,6 +2555,8 @@ export interface TaskOutcome {
     // (undocumented)
     findings: number;
     // (undocumented)
+    quota?: QuotaStop;
+    // (undocumented)
     reusedFrom?: string;
     // (undocumented)
     reviewer: string;
@@ -1769,7 +2566,24 @@ export interface TaskOutcome {
     taskId: string;
     // (undocumented)
     usage: Usage;
+    // (undocumented)
+    wrapUp?: {
+        findings: number;
+    };
 }
+
+// @public (undocumented)
+export interface TaskSource {
+    // (undocumented)
+    fetch(key: string, signal: AbortSignal): Promise<LinkedTask | undefined>;
+    // (undocumented)
+    keysIn(text: string): string[];
+    // (undocumented)
+    readonly tracker: TaskTracker;
+}
+
+// @public (undocumented)
+export type TaskState = "open" | "closed";
 
 // @public (undocumented)
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
@@ -1781,6 +2595,41 @@ const taskStatusSchema: z.ZodEnum<{
     failed: "failed";
     timed_out: "timed_out";
 }>;
+
+// @public (undocumented)
+export interface TaskToolset {
+    // (undocumented)
+    resume: string;
+    // (undocumented)
+    tools: readonly ToolDefinition[];
+    // (undocumented)
+    wrapUp: {
+        message: string;
+        tools: readonly string[];
+    };
+}
+
+// @public (undocumented)
+export type TaskTracker = (typeof TASK_TRACKERS)[number];
+
+// @public (undocumented)
+export interface TextToolCall {
+    // (undocumented)
+    input: unknown;
+    // (undocumented)
+    malformed?: true;
+    // (undocumented)
+    name: string;
+}
+
+// @public (undocumented)
+export function textToolInstructions(tools: readonly ToolDefinition[]): string;
+
+// @public (undocumented)
+export function textToolResults(outputs: readonly {
+    name: string;
+    output: string;
+}[]): PromptText;
 
 // @public (undocumented)
 export function thinkingBudget(capability: EffortCapability, level: Effort, outputLimit?: number): number | undefined;
@@ -1814,6 +2663,112 @@ export interface ToolUse {
 export function toReportOutput(report: ReviewReport): ReportOutput;
 
 // @public (undocumented)
+export interface TraceAttempt {
+    // (undocumented)
+    ending: NonNullable<AttemptRecord["ending"]>;
+    // (undocumented)
+    model: string;
+    // (undocumented)
+    ms: number;
+    // (undocumented)
+    read: string[];
+    // (undocumented)
+    searches: number;
+    // (undocumented)
+    startMs: number;
+    // (undocumented)
+    steps: number;
+    // (undocumented)
+    tools: Record<string, number>;
+    // (undocumented)
+    usage: Usage;
+}
+
+// @public (undocumented)
+export interface TraceCall {
+    // (undocumented)
+    agent: string;
+    // (undocumented)
+    failed?: true;
+    // (undocumented)
+    model?: string;
+    // (undocumented)
+    ms: number;
+    // (undocumented)
+    stage?: ReviewStage;
+    // (undocumented)
+    startMs: number;
+    // (undocumented)
+    usage: Usage;
+}
+
+// @public (undocumented)
+export interface TraceFinding {
+    // (undocumented)
+    atMs?: number;
+    // (undocumented)
+    fate: FindingFate;
+    // (undocumented)
+    file: string;
+    // (undocumented)
+    fingerprint?: string;
+    // (undocumented)
+    line?: number;
+    // (undocumented)
+    mergedInto?: string;
+    // (undocumented)
+    reason?: string;
+    // (undocumented)
+    recalibrated?: {
+        from: Severity;
+        to: Severity;
+        reason: string;
+    };
+    // (undocumented)
+    reviewer?: string;
+    // (undocumented)
+    severity?: Severity;
+    // (undocumented)
+    taskId?: string;
+    // (undocumented)
+    title: string;
+}
+
+// @public (undocumented)
+export interface TraceStage {
+    // (undocumented)
+    ms: number;
+    // (undocumented)
+    stage: ReviewStage;
+    // (undocumented)
+    startMs: number;
+}
+
+// @public (undocumented)
+export interface TraceTask {
+    // (undocumented)
+    attempts: TraceAttempt[];
+    // (undocumented)
+    bundle: string;
+    // (undocumented)
+    files: string[];
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    ms?: number;
+    // (undocumented)
+    reusedFrom?: string;
+    // (undocumented)
+    reviewer: string;
+    // (undocumented)
+    startMs?: number;
+    // (undocumented)
+    status: TaskStatus;
+    // (undocumented)
+    usage: Usage;
+}
+
+// @public (undocumented)
 export interface Usage {
     // (undocumented)
     cachedTokens: number;
@@ -1830,13 +2785,27 @@ export interface Usage {
 // @public (undocumented)
 export interface VcsAdapter {
     // (undocumented)
+    checks?(headSha: string): Promise<ChangeChecks>;
+    // (undocumented)
+    commit?(commit: ChangeCommit): Promise<CommitResult>;
+    // (undocumented)
+    conflicts?(headSha: string): Promise<ChangeConflicts | undefined>;
+    // (undocumented)
     getChangeRequest(): Promise<ChangeRequest>;
     // (undocumented)
     getDiff(): Promise<FileDiff[]>;
     // (undocumented)
     getPriorReview(): Promise<PriorReview | undefined>;
     // (undocumented)
+    linkedTasks?(): Promise<LinkedTask[]>;
+    // (undocumented)
+    listFiles?(dir: string): Promise<string[]>;
+    // (undocumented)
+    mention?(ref: MentionRef): Promise<Mention>;
+    // (undocumented)
     readonly name: string;
+    // (undocumented)
+    note?(round: RoundNote): Promise<void>;
     // (undocumented)
     publish(report: ReviewReport): Promise<{
         warnings: string[];
@@ -1845,6 +2814,14 @@ export interface VcsAdapter {
     readFile(path: string): Promise<string | undefined>;
     // (undocumented)
     searchCode(literal: string): Promise<CodeMatch[]>;
+    // (undocumented)
+    started?(): Promise<{
+        warnings: string[];
+    }>;
+    // (undocumented)
+    stopped?(reason: string): Promise<{
+        warnings: string[];
+    }>;
 }
 
 // @public (undocumented)
@@ -1872,7 +2849,38 @@ const verificationSchema: z.ZodEnum<{
 }>;
 
 // @public (undocumented)
+export interface Walkthrough {
+    // (undocumented)
+    diagram?: string;
+    // (undocumented)
+    groups: {
+        title: string;
+        files: string[];
+        note: string;
+    }[];
+    // (undocumented)
+    overview: string;
+}
+
+// @public (undocumented)
 export function withoutSecrets(text: string, secrets: readonly string[]): string;
+
+// @public (undocumented)
+export const WRAP_UP_MESSAGE: string;
+
+// @public (undocumented)
+export const WRAP_UP_STEPS = 2;
+
+// @public (undocumented)
+export const WRAP_UP_TOOLS: readonly ["report_finding", "task_done"];
+
+// @public (undocumented)
+export interface WrapUpOutcome {
+    // (undocumented)
+    error?: string;
+    // (undocumented)
+    findings: number;
+}
 
 // (No @packageDocumentation comment for this package)
 

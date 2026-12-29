@@ -1,4 +1,5 @@
 import type { PluginRegistry, VcsAdapter } from "@open-cr-agent/core";
+import type { MergeSource } from "./commit.js";
 import type { CodeSource, History } from "./review.js";
 
 // A pull or merge request as the user named it.
@@ -27,6 +28,7 @@ export interface ResolveTargetOptions {
 export interface LocalCode {
   code: CodeSource;
   history: History;
+  merge?: MergeSource;
 }
 
 // A change request found on its platform: which commits to review, and how

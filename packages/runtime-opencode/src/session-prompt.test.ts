@@ -3,7 +3,15 @@ import type { SessionMessage } from "./session-outcome.js";
 import { promptSession } from "./session-prompt.js";
 
 const REPORT_TOOL = "ocra_report_finding";
-const input = { title: "t", agent: "a", model: "google/m", system: "s", user: "u", tools: {} };
+const input = {
+  title: "t",
+  agent: "a",
+  model: "google/m",
+  system: "s",
+  user: "u",
+  tools: {},
+  maxSteps: 30,
+};
 
 // What OpenCode holds for a session that reported one finding before it was
 // cut off.
@@ -89,6 +97,117 @@ describe("promptSession", () => {
     expect(aborted).toContain("s1");
     // What the session did before it went silent is kept.
     expect(outcome.usage.costUsd).toBe(0.25);
+  });
+
+  it("stops a turn that runs past its step cap, as one that used every step", async () => {
+    const aborted: string[] = [];
+    const step: SessionMessage = {
+      info: { role: "assistant", cost: 0.01, tokens: { input: 100, output: 10 } },
+      parts: [
+        { type: "step-start" },
+        { type: "tool", tool: "ocra_read_file", state: { status: "completed" } },
+      ],
+    };
+    const steps: SessionMessage[] = [];
+    const api = {
+      create: async () => ({ data: { id: "s1" } }),
+      // A model that calls a tool again whatever OpenCode tells it.
+      prompt: (_: unknown, options: { signal: AbortSignal }) =>
+        new Promise((_, reject) =>
+          options.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          }),
+        ),
+      messages: async () => {
+        steps.push(step, step);
+        // As OpenCode records the stop in the session.
+        const stopped = { ...step, info: { ...step.info, error: { name: "MessageAbortedError" } } };
+        return { data: aborted.length > 0 ? [...steps, stopped] : steps };
+      },
+      abort: async ({ sessionID }: { sessionID: string }) => {
+        aborted.push(sessionID);
+        return { data: true };
+      },
+    } as never;
+    const outcome = await promptSession(
+      api,
+      { ...input, maxSteps: 4, resume: { doneTool: "ocra_task_done", message: "Finish." } },
+      REPORT_TOOL,
+      AbortSignal.timeout(2_000),
+      { inactivityMs: 60_000, pollMs: 20 },
+    );
+    expect(aborted).toContain("s1");
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.atStepCap).toBe(true);
+    expect(outcome.resumed).toBeUndefined();
+    expect(outcome.steps).toBeGreaterThan(4);
+    expect(outcome.steps).toBeLessThan(20);
+  });
+
+  it("stops a session OpenCode holds in a long retry, as a quota refusal", async () => {
+    const aborted: string[] = [];
+    const api = {
+      create: async () => ({ data: { id: "s1" } }),
+      // OpenCode answers the prompt with an error once the session is stopped.
+      prompt: (_: unknown, options: { signal: AbortSignal }) =>
+        new Promise((resolve) =>
+          options.signal.addEventListener("abort", () => resolve({ error: {} }), { once: true }),
+        ),
+      messages: async () => ({ data: spent }),
+      // A daily limit's Retry-After, which OpenCode would sleep out.
+      status: async () => ({
+        data: {
+          s1: {
+            type: "retry",
+            attempt: 1,
+            message: "Too Many Requests: daily_limit",
+            next: Date.now() + 14 * 3_600_000,
+          },
+        },
+      }),
+      abort: async ({ sessionID }: { sessionID: string }) => {
+        aborted.push(sessionID);
+        return { data: true };
+      },
+    } as never;
+    // The task's own timeout, which the session would otherwise wait out.
+    const timeout = AbortSignal.timeout(500);
+    const outcome = await promptSession(api, input, REPORT_TOOL, timeout, {
+      inactivityMs: 60_000,
+      pollMs: 20,
+    });
+    expect(outcome.error).toMatchObject({
+      message: "Too Many Requests: daily_limit",
+      retryable: true,
+      quota: { daily: true, retryAfterMs: expect.any(Number) },
+    });
+    expect(outcome.error?.quota?.retryAfterMs).toBeGreaterThan(13 * 3_600_000);
+    expect(aborted).toContain("s1");
+    expect(outcome.usage.costUsd).toBe(0.25);
+  });
+
+  it("leaves a session in a short retry to OpenCode", async () => {
+    let polls = 0;
+    const api = {
+      create: async () => ({ data: { id: "s1" } }),
+      prompt: () => new Promise((resolve) => setTimeout(() => resolve({ data: {} }), 120)),
+      messages: async () => ({ data: spent }),
+      status: async () => {
+        polls += 1;
+        return {
+          data: {
+            s1: { type: "retry", attempt: 1, message: "rate limit", next: Date.now() + 5_000 },
+          },
+        };
+      },
+      abort: async () => ({ data: true }),
+    } as never;
+    const outcome = await promptSession(api, input, REPORT_TOOL, new AbortController().signal, {
+      inactivityMs: 60_000,
+      pollMs: 20,
+    });
+    expect(polls).toBeGreaterThan(0);
+    expect(outcome.error).toBeUndefined();
   });
 
   it("lets a session that keeps writing run past the inactivity window", async () => {
@@ -198,7 +317,7 @@ describe("promptSession", () => {
 
   describe("an agent that stops before finishing", () => {
     const DONE = "ocra_task_done";
-    const resume = { doneTool: DONE, maxSteps: 30, message: "Finish the review." };
+    const resume = { doneTool: DONE, message: "Finish the review." };
     const step = (parts: SessionMessage["parts"], cost = 0.1): SessionMessage => ({
       info: { role: "assistant", cost, tokens: { input: 100, output: 10 } },
       parts: [{ type: "step-start" }, ...parts],
@@ -211,18 +330,24 @@ describe("promptSession", () => {
     // Each prompt appends the turns it produced to the session.
     function scripted(turns: SessionMessage[][]) {
       const sent: string[] = [];
+      const bodies: { agent: string; tools: Record<string, boolean> }[] = [];
       const messages: SessionMessage[] = [];
       const api = {
         create: async () => ({ data: { id: "s1" } }),
-        prompt: async (body: { parts: { text: string }[] }) => {
+        prompt: async (body: {
+          agent: string;
+          tools: Record<string, boolean>;
+          parts: { text: string }[];
+        }) => {
           sent.push(body.parts[0]?.text ?? "");
+          bodies.push({ agent: body.agent, tools: body.tools });
           messages.push(...(turns.shift() ?? []));
           return { data: {} };
         },
         messages: async () => ({ data: messages }),
         abort: async () => ({ data: true }),
       } as never;
-      return { api, sent };
+      return { api, sent, bodies };
     }
 
     it("is told once to finish, and both turns count", async () => {
@@ -291,6 +416,66 @@ describe("promptSession", () => {
       const { api, sent } = scripted([[read]]);
       await promptSession(api, input, REPORT_TOOL, new AbortController().signal);
       expect(sent).toHaveLength(1);
+    });
+
+    describe("and is given the wrap-up turn", () => {
+      const wrapUp = {
+        agent: "wrap",
+        tools: { ocra_read_file: false, ocra_report_finding: true },
+        maxSteps: 2,
+        message: "Report what you confirmed.",
+      };
+
+      it("continues the same session with the turn's agent and tools, and counts both turns", async () => {
+        const capped = Array.from({ length: 30 }, () => read);
+        const { api, sent, bodies } = scripted([[...capped, report("first")], [report("late")]]);
+        const attempt = await promptSession(
+          api,
+          { ...input, resume, wrapUp },
+          REPORT_TOOL,
+          new AbortController().signal,
+        );
+        expect(attempt.findings).toEqual([{ title: "first" }]);
+        const after = await attempt.wrapUp?.();
+        expect(sent).toEqual(["u", "Report what you confirmed."]);
+        expect(bodies[1]).toEqual({ agent: "wrap", tools: wrapUp.tools });
+        expect(after?.findings).toEqual([{ title: "first" }, { title: "late" }]);
+        expect(after?.steps).toBe(32);
+        // What the first turn returned stays as it was.
+        expect(attempt.findings).toEqual([{ title: "first" }]);
+      });
+
+      it("keeps that the agent was resumed", async () => {
+        const { api } = scripted([[read], [read], [report("late")]]);
+        const attempt = await promptSession(
+          api,
+          { ...input, resume, wrapUp },
+          REPORT_TOOL,
+          new AbortController().signal,
+        );
+        expect((await attempt.wrapUp?.())?.resumed).toBe(true);
+      });
+
+      it("is not offered for helper calls", async () => {
+        const { api } = scripted([[read]]);
+        const attempt = await promptSession(api, input, REPORT_TOOL, new AbortController().signal);
+        expect(attempt.wrapUp).toBeUndefined();
+      });
+
+      it("is not sent once the task is cancelled", async () => {
+        const controller = new AbortController();
+        const { api, sent } = scripted([[read], [read], [report("late")]]);
+        const attempt = await promptSession(
+          api,
+          { ...input, resume, wrapUp },
+          REPORT_TOOL,
+          controller.signal,
+        );
+        controller.abort();
+        const after = await attempt.wrapUp?.();
+        expect(sent).toHaveLength(2);
+        expect(after?.error).toEqual({ message: "cancelled", retryable: false });
+      });
     });
   });
 });

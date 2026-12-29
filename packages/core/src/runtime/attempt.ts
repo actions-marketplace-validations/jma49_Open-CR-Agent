@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AttemptRecord, IncompleteEnding, Usage } from "../contracts.js";
 import { REVIEW_TOOLS } from "../review/tools.js";
+import { clip, compareText } from "../text.js";
 import type { QuotaError } from "./quota.js";
 
 // Each step resends the whole conversation, so an unbounded loop is the
@@ -16,6 +17,18 @@ export const MAX_AGENT_STEPS = 30;
 // the same conversation, which keeps what it read and is cheaper than
 // starting over.
 export const RESUME_MESSAGE = `You stopped before finishing the review. Continue with the files in <ocra_review_files> you have not reviewed yet, report each confirmed issue with ${REVIEW_TOOLS.reportFinding}, and call ${REVIEW_TOOLS.taskDone} when every file is done.`;
+
+// A review that ends without the done tool, at the step cap or after
+// stopping early, has often read the code and reached a conclusion it never
+// reported (on its last step OpenCode tells it to answer in text only). One
+// more turn in the same conversation, with only these tools, keeps what it
+// confirmed.
+export const WRAP_UP_TOOLS = [REVIEW_TOOLS.reportFinding, REVIEW_TOOLS.taskDone] as const;
+export const WRAP_UP_MESSAGE = `You have no steps left to read more code. Report each issue you have already confirmed with ${REVIEW_TOOLS.reportFinding}, then call ${REVIEW_TOOLS.taskDone}. Do not report anything you have not confirmed.`;
+// The turn is one request in which the agent reports. It gets two: OpenCode
+// tells an agent to answer in text only on its last step, and Gemini rejects
+// a request that ends with a model turn (#66).
+export const WRAP_UP_STEPS = 2;
 
 // Text with every secret replaced: a provider's error may echo the request's
 // headers, and a progress line or session file must not carry the key.
@@ -37,15 +50,40 @@ export interface AttemptOutcome {
   // the runtime knows: OpenCode caps each turn, so a resumed session's steps
   // add up past the cap without either turn reaching it.
   atStepCap?: true;
+  // Its last turn stopped because the next request would not fit the
+  // model's declared context window (ADR-0071).
+  atContextWindow?: true;
   // Distinct paths it passed to read_file and the literals it passed to
   // code_search, in order (exploredBy).
   read?: string[];
   searched?: string[];
+  // The attempt ended without the done tool and was given the wrap-up turn.
+  wrappedUp?: WrapUpOutcome;
   usage: Usage;
   error?: AttemptError;
   // Messages of the session the runtime could not read: their findings and
   // usage are missing from this outcome.
   unreadMessages?: number;
+  // The fields that failed in each report_finding call the runtime refused
+  // for its arguments and the agent did not follow with an accepted one.
+  refusedFindings?: string[];
+}
+
+export interface WrapUpOutcome {
+  // Findings the agent reported in the turn.
+  findings: number;
+  // Why the turn failed; the attempt still counts as it did before it.
+  error?: string;
+}
+
+// One attempt of a review task. A runtime that can continue the attempt's
+// conversation offers wrapUp: the wrap-up turn (WRAP_UP_MESSAGE, only
+// WRAP_UP_TOOLS, at most WRAP_UP_STEPS requests) under the attempt's signal,
+// reporting spend through the attempt's onUsage. It resolves to the
+// attempt's outcome so far, the turn included; the ChainRunner decides
+// whether it runs.
+export interface TaskAttempt extends AttemptOutcome {
+  wrapUp?(): Promise<AttemptOutcome>;
 }
 
 export interface AttemptError {
@@ -62,16 +100,24 @@ export function attemptSummary(model: string, outcome: AttemptOutcome): string {
   const unread = outcome.unreadMessages
     ? `, ${outcome.unreadMessages} session message(s) not read (their findings and usage are missing)`
     : "";
-  return `${model}: ${outcome.steps} step(s), ${toolSummary(outcome.toolCalls)}${resumed}, ${inputTokens} in / ${outputTokens} out / ${reasoningTokens} reasoning tokens, $${costUsd.toFixed(4)}${unread}`;
+  const refused = outcome.refusedFindings?.length
+    ? `, ${outcome.refusedFindings.length} finding(s) refused for their arguments and not sent again`
+    : "";
+  return `${model}: ${outcome.steps} step(s), ${toolSummary(outcome.toolCalls)}${resumed}${wrapUpSummary(outcome.wrappedUp)}, ${inputTokens} in / ${outputTokens} out / ${reasoningTokens} reasoning tokens, $${costUsd.toFixed(4)}${unread}${refused}`;
+}
+
+function wrapUpSummary(wrapUp: WrapUpOutcome | undefined): string {
+  if (!wrapUp) return "";
+  const failed = wrapUp.error === undefined ? "" : `, then failed: ${wrapUp.error}`;
+  return `, wrap-up turn reported ${wrapUp.findings} finding(s)${failed}`;
 }
 
 export function toolSummary(toolCalls: readonly string[]): string {
   if (toolCalls.length === 0) return "no tool calls";
-  const names = toolCalls;
-  const counts = new Map<string, number>();
-  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
-  const byUse = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const finished = names.includes(REVIEW_TOOLS.taskDone) ? "" : "; no task_done";
+  const byUse = Object.entries(toolCounts(toolCalls)).sort(
+    (a, b) => b[1] - a[1] || compareText(a[0], b[0]),
+  );
+  const finished = toolCalls.includes(REVIEW_TOOLS.taskDone) ? "" : "; no task_done";
   return `${toolCalls.length} tool call(s) (${byUse.map(([n, c]) => `${n} ${c}`).join(", ")}${finished})`;
 }
 
@@ -83,7 +129,8 @@ export type AttemptEnding = "done" | IncompleteEnding | "error";
 export function attemptEnding(outcome: AttemptOutcome): AttemptEnding {
   if (outcome.error) return "error";
   if (outcome.toolCalls.includes(REVIEW_TOOLS.taskDone)) return "done";
-  return outcome.atStepCap ? "step_cap" : "stopped_early";
+  if (outcome.atStepCap) return "step_cap";
+  return outcome.atContextWindow ? "context_window" : "stopped_early";
 }
 
 export interface ToolUse {
@@ -121,13 +168,18 @@ function distinct(
   const values = new Set<string>();
   for (const use of uses) {
     const value = use.name === tool ? pick(use.input) : undefined;
-    if (value !== undefined) values.add(cut(value, MAX_EXPLORED_CHARS));
+    if (value !== undefined) values.add(clip(value, MAX_EXPLORED_CHARS));
     if (values.size >= MAX_EXPLORED) break;
   }
   return [...values];
 }
 
-export function attemptRecord(model: string, outcome: AttemptOutcome): AttemptRecord {
+// ending: as read before any wrap-up turn (attemptEnding).
+export function attemptRecord(
+  model: string,
+  outcome: AttemptOutcome,
+  run: { ending: AttemptEnding; ms: number },
+): AttemptRecord {
   return {
     model,
     read: outcome.read ?? [],
@@ -137,9 +189,16 @@ export function attemptRecord(model: string, outcome: AttemptOutcome): AttemptRe
       outcome.text.length > MAX_TEXT_CHARS
         ? `…${outcome.text.slice(-MAX_TEXT_CHARS)}`
         : outcome.text,
+    steps: outcome.steps,
+    tools: toolCounts(outcome.toolCalls),
+    ending: run.ending,
+    usage: outcome.usage,
+    ms: run.ms,
   };
 }
 
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
+function toolCounts(toolCalls: readonly string[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const name of toolCalls) counts[name] = (counts[name] ?? 0) + 1;
+  return counts;
 }

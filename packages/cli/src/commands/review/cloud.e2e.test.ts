@@ -26,6 +26,7 @@ describe("a review while signed in to ocra Cloud", () => {
     expect(err.text()).toContain("Sent this review's counts to ocra Cloud");
     const sent = calls.at(-1)?.body as Record<string, unknown>;
     expect(sent).toMatchObject({ source: "local", findings: { critical: 1 } });
+    expect(sent).not.toHaveProperty("pullRequest");
     expect(JSON.stringify(sent)).not.toMatch(/app\.ts|retries|Negative retry/);
   });
 
@@ -168,7 +169,12 @@ describe("account data settings (ADR-0027)", () => {
     const withRules = await report(ACCOUNT);
     expect(withRules.accountSettings).toEqual({ version: "v3" });
     expect(withRules.rules).toEqual([
-      { path: ["**/*.ts"], rule: "ACCOUNT RULE: check retries.", source: "account" },
+      {
+        id: expect.stringMatching(/^rule-[0-9a-f]{8}$/),
+        path: ["**/*.ts"],
+        rule: "ACCOUNT RULE: check retries.",
+        source: "account",
+      },
     ]);
     const other = await report({ ...ACCOUNT, version: "v4" });
     expect(other.accountSettings).toEqual({ version: "v4" });
@@ -274,5 +280,8 @@ describe("ultra as an account default", () => {
     expect(fromFlag.err).not.toMatch(/From your ocra Cloud settings: .*\bultra\b/);
     expect(fromAccount.hash).toBe(fromFlag.hash);
     expect(fromAccount.hash).not.toBe(off.hash);
+    const refused = await hash(ULTRA, ["--no-ultra"]);
+    expect(refused.err).not.toMatch(/From your ocra Cloud settings: .*\bultra\b/);
+    expect(refused.hash).toBe(off.hash);
   });
 });

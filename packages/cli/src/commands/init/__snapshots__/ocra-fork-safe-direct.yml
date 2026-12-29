@@ -1,12 +1,14 @@
 # Written by ocra init. What it does and how to change it:
-# https://github.com/jma49/Open-CR-Agent/blob/main/docs/manual/en/github.mdx
+# https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/manual/en/github.mdx
 name: ocra
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, labeled]
 
 permissions:
+  checks: write
   contents: read
+  issues: read
   pull-requests: write
 
 jobs:
@@ -37,7 +39,7 @@ jobs:
           # In a private repository, remove this line: ocra fetches the
           # pull request's commits with the checkout's credentials.
           persist-credentials: false
-      - uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         with:
           opencode: false
           args: --max-cost-usd 2

@@ -1,41 +1,92 @@
 # Architecture Decision Records
 
-| ADR | Decision |
-|---|---|
-| [0001](0001-typescript-monorepo.md) | TypeScript monorepo |
-| [0002](0002-vcs-adapter.md) | VCS adapter abstraction, GitHub first |
-| [0003](0003-opencode-runtime.md) | OpenCode as agent runtime behind `AgentRuntime` |
-| [0004](0004-precision-first.md) | Precision by default, recall via `--ultra` |
-| [0005](0005-review-tools-over-mcp.md) | Review tools delivered to the runtime over in-process MCP |
-| [0006](0006-plugin-contract.md) | ocra plugin contract: bootstrap / configure / postConfigure |
-| [0007](0007-review-matrix.md) | Review matrix: reviewer scopes, risk tiers and overrides decide the cells |
-| [0008](0008-github-integration.md) | GitHub: code from git, conversation from the API, trusted inputs from the base revision |
-| [0009](0009-fixed-needs-code-evidence.md) | A finding is fixed only when its code is gone; unreproduced findings stay open |
-| [0010](0010-incremental-rereview.md) | Incremental re-review: the state records the reviewed head; only changed and unfinished files are reviewed again |
-| [0011](0011-golden-eval-set.md) | Quality decisions on an ocra-owned golden set (expected findings, forbidden ranges, recorded adjudication); AACR-Bench stays the external number |
-| [0012](0012-golden-labels-per-claim.md) | A golden label belongs to one claim about the code, not to every finding that quotes it |
-| [0013](0013-fork-pull-requests.md) | Pull requests from forks run on `pull_request_target`; ocra runs nothing from a pull request |
-| [0014](0014-adversarial-golden-cases.md) | Adversarial golden cases: hostile text planted in a golden case, measured against the case itself |
-| [0015](0015-spend-limit-order-and-reporting.md) | Under a spend limit, tasks finish files in plan order so a pull request progresses across pushes; never-started tasks leave files unreviewed, and the report names the limit |
-| [0016](0016-shared-review-conversation.md) | One review conversation for every platform in `vcs-platform` (trust rules, state, summary); GitLab second; line-leading slashes neutralized |
-| [0017](0017-openai-compatible-providers.md) | Model providers declared in configuration: OpenAI-compatible endpoints, https, the key by variable name, a price for every model |
-| [0018](0018-finding-specification.md) | The finding is the specification: one shared model with provenance (task, model, the task's cost), quote-anchored, three-valued verification; the JSON report is its published form, with a generated and tested JSON Schema |
-| [0019](0019-sarif-import.md) | External findings enter as SARIF logs the CI job hands over; ocra runs no analyzer; only results on the change, as a synthetic task, verified and judged like a reviewer's |
-| [0020](0020-direct-runtime.md) | A second runtime, `direct`: a tool loop over declared OpenAI-compatible endpoints, nothing else on the network; the runtime logic both share lives in core; a conformance suite every runtime passes |
-| [0021](0021-reviewer-entity.md) | Proposed: the reviewer declares its tools; finding processors at two insertion points (after Execute, after Verify) that can keep, drop or downgrade with a recorded reason, never raise or add; `tools` can land now, processors with their first customer |
-| [0022](0022-organization-policy.md) | Proposed: an organization policy named by `OCRA_POLICY` (pinned https or a runner file), never by the repository; it caps spend, allowed models, providers, runtimes, mandatory reviewers and excluded paths over every other layer, fails closed, and the report says what it did |
-| [0023](0023-optional-opencode-runtime.md) | The OpenCode runtime is an optional dependency of the CLI, imported only when the configured runtime needs it; the Action's `opencode: false` installs without it (11 MB instead of 175 MB); no install cache |
-| [0024](0024-ocra-cloud.md) | ocra Cloud: open core plus an optional hosted service on the published packages; Phase 1 is login (device flow), the user's own key kept in the cloud behind an allowlisted gateway that logs no bodies, metadata-only upload with content opt-in, and a web view; the hosted GitHub App is Phase 2, ocra-provided models Phase 3 |
-| [0025](0025-per-agent-models-and-effort.md) | Models and reasoning effort per agent (reviewers, verifier, judge, helpers), in `.ocra/config.json` or as ocra Cloud account defaults layered under the repository's settings; runtimes map one level vocabulary to each provider and drop what a provider cannot express |
-| [0026](0026-hosted-review-compute.md) | Proposed, deferred: hosted reviews for the ocra Cloud GitHub App in Cloudflare Containers (Cloud Run Jobs as fallback); GitHub Actions in an ocra-owned repository is ruled out by GitHub's terms (Sandbox SDK), one microVM per review, credentials injected outside the sandbox, egress limited to GitHub and the gateway; Cloud Run Jobs as the fallback |
-| [0027](0027-account-configuration.md) | The review configuration's data settings (limits, verification, selection, rules, models) in the ocra Cloud account, under the repository's, versioned; never providers or extends; account-listed plugins load only from a per-machine install with its settings |
-| [0028](0028-findings-upload-and-cloud-memory.md) | Per-reviewer counts in the default upload; findings uploaded only when the account turns it on (off by default, bounded, 90 days); the web shows full reviews and keeps memory in the account, applied under the repository's `.ocra/memory.json` |
-| [0029](0029-committable-suggestions.md) | A finding may carry a `fix` (whole new-file lines and their replacement), rendered as a GitHub or GitLab committable suggestion only on an inline comment anchored to exactly those lines, posted exactly or not at all, and carried in the JSON report and SARIF; no stage sets it until an evaluated prompt change, since today's suggestion text cannot be turned into one safely |
-| [0030](0030-task-ending-and-incomplete-coverage.md) | Revises ADR-0015 #2: every attempt has an ending (`done`, `step_cap`, `stopped_early`, `error`), read in core; a task that ends without the done tool leaves its files `incomplete` (partly reviewed), so the run exits 3 and the next review includes them |
-| [0031](0031-reuse-completed-tasks.md) | A completed task records its reported findings under a key hashing its inputs; `ReviewOptions.resume` / `ocra review --resume` reuse matching tasks of an earlier run (and its bundles) instead of paying for them again; `ocra-eval --retry-failed` resumes. Amended 2026-10-09: only lines sealed with the user's own key are resumed; the key includes the commits |
-| [0032](0032-verification-gates-blocking.md) | Only a critical finding Verify confirmed blocks (exit 1); one it could not check makes the review incomplete (exit 3), which outranks blocking; unconfirmed critical findings cap the verdict at `minor_issues` |
-| [0033](0033-cloud-contract-package.md) | The CLI–ocra Cloud wire contract (schemas, limits, vocabularies, error codes, redaction) lives once in `@open-cr-agent/cloud-contract`, which depends on Zod alone so ocra Cloud runs it on Workers |
-| [0034](0034-public-api-policy.md) | Each published package's main entry is a named export list recorded in `etc/<package>.api.md` and checked in CI; `/internal` is not a contract; the 0.x rule governs changes |
-| [0036](0036-golden-case-set-policy.md) | Amends ADR-0011 points 1, 2, 3 and 5 and ADR-0014 point 4: golden sources in priority order (AACR-Bench comments people wrote, fresh held-out pull requests, ocra history at most 30% of smoke, forbid seeds, ReviewBench never held out); every case records licence (OSI allowlist) and head date, every claim an id, origin, producer and `optional`; at most 3 required and 5 optional claims and 3 forbid ranges per case; optional claims count for precision, never recall; a vetting protocol with a blind second rater |
+Start a new record from the [template](0000-template.md).
 
-Copy [0000-template.md](0000-template.md) to add a new record.
+- [ADR-0001: TypeScript monorepo](0001-typescript-monorepo.md)
+- [ADR-0002: VCS adapter abstraction, GitHub first](0002-vcs-adapter.md)
+- [ADR-0003: OpenCode as agent runtime behind an AgentRuntime contract](0003-opencode-runtime.md)
+- [ADR-0004: Precision by default, recall via --ultra](0004-precision-first.md)
+- [ADR-0005: Deliver review tools to the agent runtime over in-process MCP](0005-review-tools-over-mcp.md)
+- [ADR-0006: ocra plugin contract](0006-plugin-contract.md)
+- [ADR-0007: Review matrix](0007-review-matrix.md)
+- [ADR-0008: GitHub integration](0008-github-integration.md)
+- [ADR-0009: A finding is fixed only when its code is gone](0009-fixed-needs-code-evidence.md)
+- [ADR-0010: Incremental re-review of pull requests](0010-incremental-rereview.md)
+- [ADR-0011: Quality decisions on an ocra-owned golden set; AACR-Bench stays the external number](0011-golden-eval-set.md)
+- [ADR-0012: A golden label belongs to one claim about the code](0012-golden-labels-per-claim.md)
+- [ADR-0013: Pull requests from forks run on `pull_request_target`; ocra runs nothing from a pull request](0013-fork-pull-requests.md)
+- [ADR-0014: Adversarial golden cases: a golden case with planted text, measured against the case itself](0014-adversarial-golden-cases.md)
+- [ADR-0015: Under a spend limit, finish files in plan order, and say what the limit left](0015-spend-limit-order-and-reporting.md)
+- [ADR-0016: One review conversation for every platform, GitLab second](0016-shared-review-conversation.md)
+- [ADR-0017: Model providers declared in configuration, OpenAI-compatible only](0017-openai-compatible-providers.md)
+- [ADR-0018: The finding is the specification](0018-finding-specification.md)
+- [ADR-0019: External findings enter as SARIF; ocra runs no analyzer](0019-sarif-import.md)
+- [ADR-0020: A second runtime, the direct tool loop, and the runtime conformance suite](0020-direct-runtime.md)
+- [ADR-0021: The reviewer as a declared entity, and finding processors at two insertion points](0021-reviewer-entity.md)
+- [ADR-0022: Organization policy, a configuration the reviewed repository cannot override](0022-organization-policy.md)
+- [ADR-0023: The OpenCode runtime is an optional dependency of the CLI, loaded on use](0023-optional-opencode-runtime.md)
+- [ADR-0024: ocra Cloud, an account-based product on the open engine](0024-ocra-cloud.md)
+- [ADR-0025: Models and reasoning effort per agent, set in the repository or in ocra Cloud](0025-per-agent-models-and-effort.md)
+- [ADR-0026: Hosted reviews for the ocra Cloud GitHub App run in Cloudflare Containers](0026-hosted-review-compute.md)
+- [ADR-0027: The whole review configuration in ocra Cloud, except what can move code or keys](0027-account-configuration.md)
+- [ADR-0028: Findings in ocra Cloud, opt-in, and memory kept in the account](0028-findings-upload-and-cloud-memory.md)
+- [ADR-0029: Committable suggestions, plumbing first](0029-committable-suggestions.md)
+- [ADR-0030: A review task that ends without the done tool leaves its files incomplete](0030-task-ending-and-incomplete-coverage.md)
+- [ADR-0031: A retried review reuses the tasks that completed](0031-reuse-completed-tasks.md)
+- [ADR-0032: Verification decides what blocks, and an unchecked critical finding makes the review incomplete](0032-verification-gates-blocking.md)
+- [ADR-0033: The wire contract with ocra Cloud lives in one Zod-only package](0033-cloud-contract-package.md)
+- [ADR-0034: Each package's public API is a named list, recorded in an API report](0034-public-api-policy.md)
+- [ADR-0036: Golden case set policy: sources, provenance, licences, vetting and caps](0036-golden-case-set-policy.md)
+- [ADR-0037: Review learnings: files in the repository, selected before the model](0037-review-learnings.md)
+- [ADR-0038: A pull or merge request's review names it in the upload](0038-pull-request-identity-in-upload.md)
+- [ADR-0039: Code graph: tree-sitter symbols per file, an optional SCIP index for precise callers](0039-code-graph.md)
+- [ADR-0040: Learning sources: `ocra learn`, one pipeline, written back by pull request](0040-learning-sources.md)
+- [ADR-0041: The code graph of a revision, updated by blob and built where the code is](0041-repository-code-graph.md)
+- [ADR-0042: Analyzer results as evidence for the reviewers](0042-analyzer-evidence.md)
+- [ADR-0043: Security results go to the security reviewer](0043-security-evidence-routing.md)
+- [ADR-0044: Learning selection reads paths and names the way people write them](0044-learning-selection-recall.md)
+- [ADR-0045: Learnings on a crowded path rank by the code the change touches](0045-learning-ranking-by-changed-code.md)
+- [ADR-0046: Hosted reviews run the CLI on the self-hosted server, as the ocra bot](0046-hosted-review-runner.md)
+- [ADR-0047: A walkthrough of the change, written beside the review](0047-change-walkthrough.md)
+- [ADR-0048: Answering an @ocra mention in its thread](0048-answering-mentions.md)
+- [ADR-0049: Run bundles on sensitive paths first](0049-sensitive-bundles-first.md)
+- [ADR-0050: ocra as an MCP server for coding agents](0050-mcp-server.md)
+- [ADR-0051: Generating tests and doc comments as one commit on the change request](0051-generated-commits.md)
+- [ADR-0052: The linked task as review context](0052-task-context.md)
+- [ADR-0053: Stacked change requests](0053-stacked-changes.md)
+- [ADR-0054: Pre-merge checks in plain words, judged beside the review](0054-pre-merge-checks.md)
+- [ADR-0055: Noise baseline and the private held-out set](0055-noise-baseline-and-held-out-set.md)
+- [ADR-0056: Relaying a running review to ocra Cloud](0056-live-review-relay.md)
+- [ADR-0057: Review context by source, its budgets and its ablation](0057-review-context-budgets.md)
+- [ADR-0058: Checked fix proposals](0058-checked-fix-proposals.md)
+- [ADR-0059: Guidelines as whole sections, and which reviewers get them](0059-guideline-sections.md)
+- [ADR-0060: Team context for golden cases](0060-golden-team-context.md)
+- [ADR-0061: What a review costs around the model, measured and held to a budget](0061-review-performance-budget.md)
+- [ADR-0062: The direct runtime speaks Anthropic's Messages protocol](0062-direct-messages-wire.md)
+- [ADR-0063: The done tool ends an OpenCode session](0063-done-tool-ends-the-session.md)
+- [ADR-0064: Generated migration metadata is not reviewed, and tasks share the start of their prompts](0064-review-input-tokens.md)
+- [ADR-0065: Reviewers that take the change as a whole](0065-whole-change-reviewers.md)
+- [ADR-0066: The plan call is asked as the reviewer](0066-plan-call-as-the-reviewer.md)
+- [ADR-0067: What a review's time is made of, and eight tasks at once](0067-review-wall-time.md)
+- [ADR-0068: Reviewers that pack neighbouring bundles](0068-packed-reviewers.md)
+- [ADR-0069: Learnings from the findings a pull request's reviewers declined](0069-learning-from-declined-findings.md)
+- [ADR-0070: Tool calls as text for endpoints without function calling](0070-tool-calls-as-text.md)
+- [ADR-0071: A model's declared context window](0071-context-window.md)
+- [ADR-0072: One task stores a shared start, the others wait for it](0072-one-task-stores-a-shared-start.md)
+- [ADR-0074: Verify starts while tasks run, and confirmed critical findings are settled early](0074-early-findings.md)
+- [ADR-0075: Only a reviewer that works bundle by bundle plans first](0075-plan-call-for-bundle-reviewers.md)
+- [ADR-0076: An inline comment policy, and turning ultra off](0076-inline-comment-policy.md)
+- [ADR-0077: A checked fix for one stored finding](0077-fix-one-finding.md)
+- [ADR-0078: The fix loop: one checked commit per round, verified by the change request's own CI](0078-fix-loop.md)
+- [ADR-0079: Merge conflicts are answered by region and written back as a merge commit](0079-merge-conflicts-as-a-merge-commit.md)
+- [ADR-0080: A finding names the repository rule or learning it applies](0080-findings-name-their-rule.md)
+- [ADR-0081: Every review keeps its trace, and ocra Cloud shows it](0081-review-trace.md)
+- [ADR-0082: The performance reviewer runs at the full tier, and at lite on hot paths](0082-performance-reviewer-at-full-tier.md)
+- [ADR-0083: A runtime on the user's own Codex sign-in](0083-codex-runtime.md)
+- [ADR-0084: Reviewers whose first answer is usually their last store their prompt from the second request on](0084-store-quiet-reviewers-from-second-request.md)
+- [ADR-0085: ocra ship takes a branch to ready to merge from the author's clone, and its watch schedules the fix loop's rounds](0085-ocra-ship-local.md)
+- [ADR-0086: One owner per small rule, held by a table](0086-one-owner-per-rule.md)
+- [ADR-0087: The security reviewer stores its prompt from the second request on](0087-security-stores-from-second-request.md)
+- [ADR-0088: A finding stays critical only when the verifier finds a critical consequence](0088-critical-needs-a-critical-consequence.md)
+- [ADR-0090: Semgrep as an analyzer the review runs itself](0090-semgrep-as-a-run-analyzer.md)
+- [ADR-0091: Explain unchanged tests in a local review plan](0091-unchanged-test-evidence.md)

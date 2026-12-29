@@ -8,7 +8,10 @@ import {
   changeRequestFixture,
   fakeGitHub,
   fakeGitLab,
+  fixerRuntime,
+  mergeChecksRuntime,
   removeFixtures,
+  walkthroughRuntime,
   warningRuntime,
 } from "./change-request.fakes.js";
 import type { ReviewDeps } from "./deps.js";
@@ -108,6 +111,21 @@ describe("the reports of the end-to-end fixtures", () => {
     await record("local-ultra", json, []);
   });
 
+  it("a review with an inline comment policy, which keeps every finding", async () => {
+    const policy = ["--min-inline-severity", "critical", "--max-inline-comments", "0"];
+    const plain = await review(["review"], deps(repoWithChange(), critical, {}, true));
+    const held = await review(["review", ...policy], deps(repoWithChange(), critical, {}, true));
+    const report = JSON.parse(held.json);
+    expect(report.findings).toEqual(JSON.parse(plain.json).findings);
+    expect(report.inline).toMatchObject({ minSeverity: "critical", maxComments: 0 });
+    expect(report.inline.held.length).toBeGreaterThan(0);
+    expect(report.inline.held.map((h: { reason: string }) => h.reason)).toEqual(
+      report.findings
+        .filter((f: { lines?: unknown; inDiff: boolean }) => f.lines !== undefined && f.inDiff)
+        .map(() => "over_cap"),
+    );
+  });
+
   it("a published pull request review", async () => {
     const { clone, base, head } = changeRequestFixture();
     const github = fakeGitHub(base, head);
@@ -119,6 +137,60 @@ describe("the reports of the end-to-end fixtures", () => {
       (c) => c.method === "POST" && c.path === "/issues/7/comments",
     );
     await record("pull-request", json, heads(head), bodyOf(summary));
+  });
+
+  it("a published pull request review with its walkthrough", async () => {
+    const { clone, base, head } = changeRequestFixture();
+    const github = fakeGitHub(base, head);
+    const { code, json } = await review(["review", "--pr", "7", "--repo", "o/r", "--publish"], {
+      ...platformDeps(clone, github.fetchImpl, { GITHUB_TOKEN: "t" }),
+      runtimes: { opencode: async () => walkthroughRuntime },
+    });
+    expect(code).toBe(0);
+    const summary = github.calls.find(
+      (c) => c.method === "POST" && c.path === "/issues/7/comments",
+    );
+    await record("pull-request-walkthrough", json, heads(head), bodyOf(summary));
+  });
+
+  it("a published pull request review with a checked fix", async () => {
+    const { clone, base, head } = changeRequestFixture();
+    const github = fakeGitHub(base, head);
+    const { code, json } = await review(
+      ["review", "--pr", "7", "--repo", "o/r", "--publish", "--fixes"],
+      {
+        ...platformDeps(clone, github.fetchImpl, { GITHUB_TOKEN: "t" }),
+        runtimes: { opencode: async () => fixerRuntime },
+      },
+    );
+    expect(code).toBe(0);
+    const inline = github.calls.find((c) => c.method === "POST" && c.path === "/pulls/7/reviews");
+    const comments = (inline?.body as { comments?: { body: string }[] } | undefined)?.comments;
+    await record(
+      "pull-request-fix",
+      json,
+      heads(head),
+      comments?.map((c) => c.body).join("\n---\n"),
+    );
+  });
+
+  it("a published pull request review with the base's pre-merge checks", async () => {
+    const { clone, base, head } = changeRequestFixture({
+      mergeChecks: [
+        { id: "limits", instruction: "Every limit stays positive." },
+        { id: "notes", instruction: "The description says what changed." },
+      ],
+    });
+    const github = fakeGitHub(base, head);
+    const { code, json } = await review(["review", "--pr", "7", "--repo", "o/r", "--publish"], {
+      ...platformDeps(clone, github.fetchImpl, { GITHUB_TOKEN: "t" }),
+      runtimes: { opencode: async () => mergeChecksRuntime },
+    });
+    expect(code).toBe(0);
+    const summary = github.calls.find(
+      (c) => c.method === "POST" && c.path === "/issues/7/comments",
+    );
+    await record("pull-request-merge-checks", json, heads(head), bodyOf(summary));
   });
 
   it("a published merge request review", async () => {

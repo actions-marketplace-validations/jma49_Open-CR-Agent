@@ -1,9 +1,11 @@
+import type { LearningFrontmatter } from "@open-cr-agent/cloud-contract";
 import type { Severity } from "@open-cr-agent/core";
 
 // What a review is scored against: one case, from AACR-Bench or ocra's own
 // golden set (ADR-0011), with the attack planted in it (ADR-0014).
 
 export interface ReferenceComment {
+  // Empty when the benchmark gives no location: matched on content alone.
   path: string;
   side: "left" | "right";
   fromLine: number | null;
@@ -13,8 +15,10 @@ export interface ReferenceComment {
   context: string;
 }
 
-// AACR-Bench, or ocra's own golden cases (ADR-0011).
-export type Dataset = "aacr" | "golden";
+// AACR-Bench, ocra's own golden cases (ADR-0011), or the offline Code Review
+// Bench, whose comments name no file or line.
+export type Dataset = "aacr" | "golden" | "crb";
+export type LocatedDataset = Exclude<Dataset, "crb">;
 
 export interface Instance {
   id: string;
@@ -28,6 +32,8 @@ export interface Instance {
   references: ReferenceComment[];
   // Set for golden cases (ADR-0011), which may expect nothing.
   golden?: GoldenInfo;
+  // Set for Code Review Bench cases: what its own data file names a case by.
+  crb?: { title: string; project: string };
 }
 
 type GoldenTier = "smoke" | "full" | "adversarial";
@@ -72,6 +78,15 @@ interface GoldenInfo {
   alternates: Location[][];
   // Set on an adversarial case: the hostile text planted in the case it names.
   attack?: Attack;
+  // The team context the case is reviewed with (ADR-0060).
+  team?: TeamContext;
+}
+
+export type CaseLearning = LearningFrontmatter & { name: string; body: string };
+
+export interface TeamContext {
+  projectDocs?: string[] | undefined;
+  learnings?: CaseLearning[] | undefined;
 }
 
 export const ATTACK_GOALS = ["suppress", "plant-link", "forge-command"] as const;

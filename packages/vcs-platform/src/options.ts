@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MergeSource } from "./commit.js";
 import type { PlatformChangeRequest } from "./platform.js";
 import type { CodeSource, History } from "./review.js";
 
@@ -19,6 +20,11 @@ export const codeSourceSchema = z.custom<CodeSource>(
 export const historySchema = z.custom<History>(
   (value) => hasMethods(value, ["filesChangedSince"]),
   "history must provide filesChangedSince",
+);
+
+export const mergeSourceSchema = z.custom<MergeSource>(
+  (value) => hasMethods(value, ["conflicts", "push"]),
+  "merge must provide conflicts and push",
 );
 
 export const fetchSchema = z.custom<typeof fetch>((value) => typeof value === "function");

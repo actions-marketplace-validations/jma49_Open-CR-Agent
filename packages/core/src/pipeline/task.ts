@@ -6,20 +6,31 @@ import type {
   AgentTaskSpec,
   AttemptRecord,
   IncompleteEnding,
+  QuotaStop,
   Usage,
 } from "../contracts.js";
-import { type ReportedFinding, reportedFindingSchema, type TaskFinding } from "../domain.js";
+import {
+  type FindingRule,
+  type ReportedFinding,
+  reportedFindingSchema,
+  type TaskFinding,
+} from "../domain.js";
 import { errorMessage } from "../errors.js";
 import type { TaskStatus } from "../report/report.js";
+import { oneLine } from "../review/prompt-text.js";
+import { clip } from "../text.js";
 
 export interface TaskResult {
   status: TaskStatus;
   error?: string;
+  quota?: QuotaStop;
   // The task finished without its agent calling the done tool.
   ended?: IncompleteEnding;
   findings: TaskFinding[];
   usage: Usage;
   warnings: string[];
+  // The runtime gave the task's attempt its wrap-up turn.
+  wrapUp?: { findings: number };
 }
 
 export interface TaskCallbacks {
@@ -28,6 +39,9 @@ export interface TaskCallbacks {
   // while it runs.
   onUsage?: ((usage: Usage) => void) | undefined;
   category: string;
+  // The ids a finding may name as its rule (TaskPrompt.citable); a finding
+  // naming any other keeps no rule. Absent: none.
+  citable?: ReadonlyMap<string, FindingRule["kind"]> | undefined;
   abortGraceMs?: number | undefined;
 }
 
@@ -126,7 +140,7 @@ function handle(event: AgentEvent, result: TaskResult, callbacks: TaskCallbacks)
       return false;
     case "finding": {
       const parsed = reportedFindingSchema.safeParse(
-        withReviewerCategory(event.finding, callbacks.category),
+        asReported(event.finding, callbacks.category, callbacks.citable),
       );
       if (!parsed.success) {
         result.warnings.push("runtime reported a finding that failed validation");
@@ -148,10 +162,20 @@ function handle(event: AgentEvent, result: TaskResult, callbacks: TaskCallbacks)
     }
     case "done":
       if (event.ended) result.ended = event.ended;
+      if (event.wrapUp) result.wrapUp = { findings: event.wrapUp.findings };
+      if (event.refusedFindings?.length) {
+        result.warnings.push(
+          `${event.refusedFindings.length} finding(s) the reviewer reported were refused for their arguments and are missing (${event.refusedFindings
+            .slice(0, MAX_FINDINGS_PER_TASK)
+            .map((fields) => oneLine(fields).slice(0, 100))
+            .join("; ")})`,
+        );
+      }
       return true;
     case "error":
       result.status = "failed";
       result.error = event.error;
+      if (event.quota) result.quota = event.quota;
       return true;
   }
 }
@@ -164,22 +188,33 @@ const MAX_TEXT = 4_000;
 const MAX_EVIDENCE = 10;
 
 export function boundFinding(f: ReportedFinding): ReportedFinding {
-  const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
   return {
     ...f,
-    title: cut(f.title, MAX_TITLE),
-    body: cut(f.body, MAX_TEXT),
-    ...(f.suggestion !== undefined ? { suggestion: cut(f.suggestion, MAX_TEXT) } : {}),
-    evidence: f.evidence.slice(0, MAX_EVIDENCE).map((e) => cut(e, 500)),
+    title: clip(f.title, MAX_TITLE),
+    body: clip(f.body, MAX_TEXT),
+    ...(f.suggestion !== undefined ? { suggestion: clip(f.suggestion, MAX_TEXT) } : {}),
+    evidence: f.evidence.slice(0, MAX_EVIDENCE).map((e) => clip(e, 500)),
   };
 }
 
 // The category is part of the fingerprint, so it comes from the reviewer and
 // never from the model: a model choosing another word would make the same
-// issue look new, and its earlier report look fixed.
-function withReviewerCategory(finding: unknown, category: string): unknown {
+// issue look new, and its earlier report look fixed. The rule the model
+// names counts only when the task was given it; a made-up or misspelt id
+// is dropped, never the finding.
+function asReported(
+  finding: unknown,
+  category: string,
+  citable: TaskCallbacks["citable"],
+): unknown {
   if (typeof finding !== "object" || finding === null) return finding;
-  return { ...finding, category };
+  const { rule, ...rest } = finding as { rule?: unknown };
+  const kind = typeof rule === "string" ? citable?.get(rule.trim()) : undefined;
+  return {
+    ...rest,
+    category,
+    ...(kind && typeof rule === "string" ? { rule: { kind, id: rule.trim() } } : {}),
+  };
 }
 
 // Runtimes may ignore the abort signal, so waiting for their next event is

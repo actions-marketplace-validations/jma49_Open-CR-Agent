@@ -1,11 +1,17 @@
-import type { OutputFinding, Severity } from "@open-cr-agent/core";
-import { shortHash } from "@open-cr-agent/core/internal";
+import type { OutputFinding } from "@open-cr-agent/core";
+import {
+  compareSeverity,
+  compareText,
+  severityAtLeast,
+  shortHash,
+} from "@open-cr-agent/core/internal";
 import { type ClaimStage, claimStages, countFunnel, type Funnel } from "./funnel.js";
 import type { Adjudication, ForbiddenRange, Instance } from "./instance.js";
 import { matchComments, type SemanticJudge } from "./match.js";
 import type { InstanceResult } from "./results.js";
 import { toGeneratedComment } from "./score.js";
 import type { DropStage, MatchableFinding, SessionTrace } from "./session-trace.js";
+import { ratio } from "./stats.js";
 
 // A finding as the maintainer sees it when labeling, and as failures list it.
 export interface GoldenFinding {
@@ -54,6 +60,10 @@ export interface GoldenSummary {
   // The recall funnel over every required claim (funnel.ts). Absent in
   // summaries written before it.
   funnel?: Funnel;
+  // Findings that carried a fix (ADR-0058), by whether the finding was
+  // right (matched or labeled valid), wrong (labeled invalid or in a
+  // forbidden range) or not yet labeled. Absent when no finding had one.
+  fixes?: { offered: number; onRight: number; onWrong: number };
 }
 
 export interface GoldenCaseScore {
@@ -85,8 +95,6 @@ export function lacksClaimIds(cases: Record<string, GoldenCaseScore> | undefined
   return Object.values(cases ?? {}).some((c) => c.claims.some((claim) => claim.id === undefined));
 }
 
-const RANK: Record<Severity, number> = { suggestion: 0, warning: 1, critical: 2 };
-
 // ADR-0011: precision from recorded labels, never from a judge's guess, and
 // a critical finding where a case says findings are wrong is a failure.
 export async function scoreGolden(
@@ -116,6 +124,7 @@ export async function scoreGolden(
     casesHash: casesHash(instances),
   };
   const cases: Record<string, GoldenCaseScore> = {};
+  const fixes = { offered: 0, onRight: 0, onWrong: 0 };
   const { counts } = summary;
   for (const instance of instances) {
     const result = byId.get(instance.id);
@@ -151,7 +160,11 @@ export async function scoreGolden(
     };
     cases[instance.id] = caseScore;
     for (const [index, finding] of findings.entries()) {
-      if (matched.has(index)) continue;
+      if (finding.fix) fixes.offered += 1;
+      if (matched.has(index)) {
+        if (finding.fix) fixes.onRight += 1;
+        continue;
+      }
       const golden = toGoldenFinding(instance.id, finding);
       const forbidden = instance.golden.forbid.find((f) => inRange(finding, f));
       const adjudicated = await labelFor(finding, instance.golden.adjudicated, judge);
@@ -176,9 +189,12 @@ export async function scoreGolden(
       } else if (label === "invalid") counts.invalid += 1;
       else if (forbidden) counts.forbidden += 1;
       else summary.unadjudicated.push(golden);
+      if (finding.fix && label === "valid") fixes.onRight += 1;
+      else if (finding.fix && (label === "invalid" || forbidden)) fixes.onWrong += 1;
     }
   }
   summary.cases = cases;
+  if (fixes.offered > 0) summary.fixes = fixes;
   summary.funnel = countFunnel(
     Object.values(cases).flatMap((c) => c.claims.filter((claim) => !claim.optional)),
   );
@@ -226,8 +242,8 @@ async function funnelOf(
     const by = trace.removed.get(f.fingerprint);
     if (by) dropped.set(k, by);
   }
-  for (const k of (await at(trace.outsideBundle)).keys()) {
-    if (!dropped.has(k)) dropped.set(k, "outside_bundle");
+  for (const k of (await at(trace.outsideReview)).keys()) {
+    if (!dropped.has(k)) dropped.set(k, "outside_review");
   }
   const raised = await at(trace.raised.filter((f) => !trace.removed.has(f.fingerprint)));
   return claimStages(instance, trace, { found, dropped, raised });
@@ -274,7 +290,7 @@ export async function matchExpected<F extends MatchableFinding>(
     const k = variants[i]?.k;
     if (!finding || k === undefined) continue;
     const earlier = found.get(k);
-    if (!earlier || RANK[finding.severity] > RANK[earlier.severity]) found.set(k, finding);
+    if (!earlier || compareSeverity(finding.severity, earlier.severity) < 0) found.set(k, finding);
   }
   return { matched, found };
 }
@@ -307,7 +323,7 @@ export function foundAtSeverity(
 
 function atRequiredSeverity(instance: Instance, k: number, finding?: OutputFinding): boolean {
   const required = instance.golden?.minSeverity[k] ?? "suggestion";
-  return finding !== undefined && RANK[finding.severity] >= RANK[required];
+  return finding !== undefined && severityAtLeast(finding.severity, required);
 }
 
 // Claims are hashed in id order, so reordering a case's claims changes
@@ -324,10 +340,10 @@ function casesHash(instances: readonly Instance[]): string {
           minSeverity: minSeverity[k],
           also: alternates[k],
         }))
-        .sort((a, b) => (a.id ?? "").localeCompare(b.id ?? ""));
+        .sort((a, b) => compareText(a.id ?? "", b.id ?? ""));
       return { id, base: baseCommit, head: headCommit, claims: byId, golden: rest };
     })
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => compareText(a.id, b.id));
   return shortHash(JSON.stringify(cases));
 }
 
@@ -348,8 +364,4 @@ function toGoldenFinding(caseId: string, finding: OutputFinding): GoldenFinding 
 function inRange(finding: OutputFinding, range: ForbiddenRange): boolean {
   if (finding.file !== range.path || !finding.lines) return false;
   return finding.lines.start <= range.toLine && range.fromLine <= finding.lines.end;
-}
-
-function ratio(numerator: number, denominator: number): number {
-  return denominator === 0 ? 0 : numerator / denominator;
 }

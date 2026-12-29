@@ -47,10 +47,9 @@ const defaultTriagePolicy: TriagePolicy = {
 };
 
 export function triage(diffs: readonly FileDiff[], policy = defaultTriagePolicy): RiskTier {
-  const touchesSensitivePath = diffs.some(
-    (d) => isSensitivePath(d.newPath, policy) || isSensitivePath(d.oldPath, policy),
-  );
-  if (touchesSensitivePath || diffs.length > policy.maxFilesBeforeFull) return "full";
+  if (touchesSensitivePath(diffs, policy) || diffs.length > policy.maxFilesBeforeFull) {
+    return "full";
+  }
 
   const churn = diffs.reduce((sum, d) => sum + d.additions + d.deletions, 0);
   if (churn <= policy.trivialMaxLines) return "trivial";
@@ -58,11 +57,25 @@ export function triage(diffs: readonly FileDiff[], policy = defaultTriagePolicy)
   return "full";
 }
 
+export function touchesSensitivePath(
+  diffs: readonly FileDiff[],
+  policy = defaultTriagePolicy,
+): boolean {
+  return diffs.some(
+    (d) => isSensitivePath(d.newPath, policy) || isSensitivePath(d.oldPath, policy),
+  );
+}
+
 function isSensitivePath(path: string, policy: TriagePolicy): boolean {
   return (
     policy.sensitivePathPatterns.some((p) => p.test(path)) ||
-    pathWords(path).some((w) => policy.sensitivePathWords.has(w))
+    hasPathWord(path, policy.sensitivePathWords)
   );
+}
+
+// Whether a whole word of the path is one of `words`.
+export function hasPathWord(path: string, words: ReadonlySet<string>): boolean {
+  return pathWords(path).some((w) => words.has(w));
 }
 
 // "src/OAuth2/PasswordHasher.cs" -> o, auth, 2, password, hasher, cs

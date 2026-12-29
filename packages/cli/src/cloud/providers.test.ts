@@ -17,6 +17,7 @@ const listing = {
       paths: ["/chat/completions", "/v1/chat/completions", "/anthropic/v1/messages"],
     },
     { name: "kimi-coding", paths: ["/v1/messages"] },
+    { name: "embeddings", paths: ["/v1/embeddings"] },
   ],
 };
 
@@ -234,10 +235,79 @@ describe("models through ocra Cloud", () => {
     expect(off.calls).toEqual([]);
 
     const t = setup({});
-    for (const model of ["ocra-kimi-coding/kimi", "ocra-nope/m"]) {
+    for (const model of ["ocra-embeddings/e1", "ocra-nope/m"]) {
       const e = await failure(withCloudProviders([[model]], {}, {}, t.deps, t.warn));
       expect(isOcraError(e) && e.code).toBe("CONFIG_INVALID");
     }
+  });
+
+  it("declares a provider that only speaks Anthropic's Messages protocol as one", async () => {
+    const t = setup({});
+    const out = await withCloudProviders(
+      [["ocra-kimi-coding/kimi", "ocra-deepseek/chat"]],
+      {},
+      {},
+      t.deps,
+      t.warn,
+    );
+    expect(out.providers["ocra-kimi-coding"]).toEqual({
+      api: "anthropic",
+      baseUrl: `${SERVER}/api/gateway/kimi-coding`,
+      apiKeyEnv: CLOUD_TOKEN_ENV,
+      models: { kimi: { input: 0, output: 0 } },
+    });
+    // A provider with both is reached through its chat completions.
+    expect(out.providers["ocra-deepseek"]).not.toHaveProperty("api");
+  });
+
+  it("prices a model as ocra Cloud lists it and warns only about the ones it does not", async () => {
+    const priced = () =>
+      Response.json({
+        providers: [
+          {
+            name: "anthropic",
+            paths: ["/v1/messages"],
+            prices: {
+              sonnet: { input: 2, output: 10, cachedInput: 0.1 },
+              haiku: { input: 0.1, output: 0.5 },
+              free: { input: -1, output: 0 },
+              text: "2",
+            },
+          },
+        ],
+      });
+    const t = setup({}, {}, priced);
+    const out = await withCloudProviders(
+      [["ocra-anthropic/sonnet", "ocra-anthropic/haiku", "ocra-anthropic/free"]],
+      {},
+      {},
+      t.deps,
+      t.warn,
+    );
+    expect(out.providers["ocra-anthropic"]?.models).toEqual({
+      sonnet: { input: 2, output: 10, cachedInput: 0.1 },
+      haiku: { input: 0.1, output: 0.5 },
+      free: { input: 0, output: 0 },
+    });
+    expect(t.warnings).toEqual([
+      "ocra-anthropic/free: not priced by ocra Cloud, so reported cost and --max-cost-usd do not count it",
+    ]);
+
+    const inherited = setup({}, {}, priced);
+    const other = await withCloudProviders(
+      [["ocra-anthropic/text", "ocra-anthropic/constructor"]],
+      {},
+      {},
+      inherited.deps,
+      inherited.warn,
+    );
+    expect(other.providers["ocra-anthropic"]?.models).toEqual({
+      text: { input: 0, output: 0 },
+      constructor: { input: 0, output: 0 },
+    });
+    expect(inherited.warnings.join("")).toContain(
+      "ocra-anthropic/text, ocra-anthropic/constructor: not priced",
+    );
   });
 
   it("refuses a providers answer that is not a list, with an ocra error, not a crash", async () => {
@@ -257,7 +327,7 @@ describe("models through ocra Cloud", () => {
       withCloudProviders([["ocra-openrouter/m"]], {}, {}, odd.deps, odd.warn),
     );
     expect(isOcraError(e) && e.code).toBe("CONFIG_INVALID");
-    expect(errorMessage(e)).toContain('no OpenAI-compatible chat endpoint for "openrouter"');
+    expect(errorMessage(e)).toContain('no chat completions or Messages endpoint for "openrouter"');
   });
 
   it("takes the effort style ocra Cloud lists, and refuses one it does not know", async () => {

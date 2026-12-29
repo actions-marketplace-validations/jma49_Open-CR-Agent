@@ -1,16 +1,22 @@
 import {
+  type ChangeAnalyzer,
   errorMessage,
+  type Learning,
   type OcraPlugin,
   type PluginRegistry,
+  type ProjectDoc,
   type ReviewerOverride,
   type ReviewerOverrides,
+  type SarifLog,
   type SourcedRule,
   sessionJsonlPlugin,
   startPlugins,
+  type TaskSource,
   type VcsAdapter,
 } from "@open-cr-agent/core";
 import { newRunId } from "@open-cr-agent/core/internal";
 import { findRepositoryRoot } from "@open-cr-agent/vcs-local/internal";
+import { semgrepAnalyzer } from "../../analyzers/semgrep.js";
 import type { CloudDeps } from "../../cloud/deps.js";
 import { sessionLostWarning } from "../../cloud/review.js";
 import { accountLayer, fetchAccountSettings } from "../../cloud/settings.js";
@@ -27,9 +33,13 @@ import { forTerminal } from "../../io/terminal.js";
 import { type AccountPlugins, loadAccountPlugins } from "../../plugins/account.js";
 import { pluginsDir } from "../../plugins/store.js";
 import { sessionsDir } from "../../session/store.js";
+import { trackerSources } from "../../trackers/sources.js";
 import type { ReviewArgs } from "./args.js";
 import type { ReviewDeps } from "./deps.js";
+import { loadLearnings } from "./learnings.js";
+import { loadProjectDocs } from "./project-docs.js";
 import type { RuntimeLoaders } from "./runtimes.js";
+import { loadSarifLogs } from "./sarif-input.js";
 import { type AccountVersion, filledByAccount } from "./settings-sources.js";
 import { type ReviewTarget, resolveReviewTarget } from "./target.js";
 
@@ -54,6 +64,11 @@ export interface ResolvedRun extends ResolvedConfig {
   interrupt: AbortController;
   vcs: VcsAdapter;
   rules: SourcedRule[];
+  learnings: Learning[];
+  projectDocs: ProjectDoc[];
+  taskSources: TaskSource[];
+  sarifEvidence: SarifLog[];
+  analyzers: ChangeAnalyzer[];
   overrides: ReviewerOverrides;
 }
 
@@ -63,10 +78,13 @@ interface RunSession {
   sealKey?: string;
 }
 
+// A review writes a session log; a plan, and `ocra learn`, which calls a
+// model but reviews nothing, do not.
 export async function resolveRun(
   args: ReviewArgs,
   io: ReviewIo,
   deps: ReviewDeps,
+  { logged = !args.plan }: { logged?: boolean } = {},
 ): Promise<ResolvedRun> {
   const root = await findRepositoryRoot(deps.cwd);
   const warn = (message: string) => io.err.write(`[ocra] Warning: ${forTerminal(message)}\n`);
@@ -84,7 +102,7 @@ export async function resolveRun(
     {
       target: target.layers,
       ...(account.layer ? { account: account.layer } : {}),
-      ultra: args.ultra === true,
+      flags: flagSettings(args),
     },
     warn,
   );
@@ -95,13 +113,14 @@ export async function resolveRun(
   const session: RunSession = {
     dir: sessionsDir(root),
     id: newRunId(),
-    ...(await sealKeyOf(args, deps, warn)),
+    ...(logged ? await sealKeyOf(deps, warn) : {}),
   };
   const registry = await startRegistry(args, deps, {
     target,
     config: resolved.config,
     account: account.plugins,
     session,
+    logged,
     warn,
   });
   return {
@@ -119,6 +138,13 @@ export async function resolveRun(
       ...registry.rules.map((rule): SourcedRule => ({ ...rule, source: "plugin" })),
       ...resolved.config.rules,
     ],
+    learnings: await loadLearnings(target.trusted, warn),
+    projectDocs: await loadProjectDocs(resolved.config.projectDocs ?? [], target.trusted, warn),
+    taskSources: trackerSources(resolved.config.trackers, deps.env, deps.fetch),
+    sarifEvidence: await loadSarifLogs(args.sarifEvidence ?? [], deps.cwd, "--sarif-evidence"),
+    // A plan runs nothing.
+    analyzers:
+      resolved.config.analyzers.semgrep && !args.plan ? [semgrepAnalyzer({ env: deps.env })] : [],
     overrides: reviewerOverrides(
       resolved.config,
       args,
@@ -158,11 +184,10 @@ async function withAccount(
 // The key that seals the session; without it the review still runs, and
 // only its session cannot be resumed.
 async function sealKeyOf(
-  args: ReviewArgs,
   deps: ReviewDeps,
   warn: (message: string) => void,
 ): Promise<{ sealKey?: string }> {
-  if (args.plan || !deps.sessionKey) return {};
+  if (!deps.sessionKey) return {};
   try {
     return { sealKey: await deps.sessionKey() };
   } catch (error) {
@@ -181,13 +206,15 @@ async function startRegistry(
     config: CliConfig;
     account: AccountPlugins;
     session: RunSession;
+    logged: boolean;
     warn: (message: string) => void;
   },
 ): Promise<PluginRegistry> {
-  const { target, config, warn } = run;
-  const builtins = args.plan
-    ? deps.builtinPlugins.filter((p) => p.name !== sessionJsonlPlugin.name)
-    : [...deps.builtinPlugins, ...(await builtinRuntime(deps.runtimes, config.runtime))];
+  const { target, config, logged, warn } = run;
+  const builtins = [
+    ...deps.builtinPlugins.filter((p) => logged || p.name !== sessionJsonlPlugin.name),
+    ...(args.plan ? [] : await builtinRuntime(deps.runtimes, config.runtime)),
+  ];
   const account = await loadAccountPlugins(run.account, {
     allowed: target.accountPlugins,
     configured: config.plugins,
@@ -198,9 +225,9 @@ async function startRegistry(
   // The repository's own settings win; a repository plugin's come from it alone.
   const pluginSettings = { ...account.settings, ...config.pluginSettings };
   return startPlugins([...builtins, ...target.plugins, ...account.plugins], {
-    settings: args.plan
-      ? pluginSettings
-      : { ...pluginSettings, [sessionJsonlPlugin.name]: run.session },
+    settings: logged
+      ? { ...pluginSettings, [sessionJsonlPlugin.name]: run.session }
+      : pluginSettings,
     env: deps.env,
     warn,
   });
@@ -230,4 +257,14 @@ function reviewerOverrides(
     if (!args.reviewers.includes(id)) overrides[id] = { ...overrides[id], enabled: false };
   }
   return overrides;
+}
+
+// What the command line sets over every other layer.
+function flagSettings(args: ReviewArgs) {
+  return {
+    ...(args.depth ? { depth: args.depth } : {}),
+    ...(args.ultra !== undefined ? { ultra: args.ultra } : {}),
+    ...(args.minInlineSeverity ? { minInlineSeverity: args.minInlineSeverity } : {}),
+    ...(args.maxInlineComments !== undefined ? { maxInlineComments: args.maxInlineComments } : {}),
+  };
 }

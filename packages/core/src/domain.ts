@@ -1,7 +1,19 @@
 import { z } from "zod";
 
-export const severitySchema = z.enum(["critical", "warning", "suggestion"]);
+// The most severe first: the order every list of findings and every count
+// by severity follows.
+export const SEVERITIES = ["critical", "warning", "suggestion"] as const;
+export const severitySchema = z.enum(SEVERITIES);
 export type Severity = z.infer<typeof severitySchema>;
+
+// Sorts the more severe first.
+export function compareSeverity(a: Severity, b: Severity): number {
+  return SEVERITIES.indexOf(a) - SEVERITIES.indexOf(b);
+}
+
+export function severityAtLeast(severity: Severity, floor: Severity): boolean {
+  return compareSeverity(severity, floor) <= 0;
+}
 
 // A finding in a report is new or reported before; fixed and dismissed
 // earlier findings are listed separately (report.rereview).
@@ -14,6 +26,13 @@ const lineRangeSchema = z.object({
 });
 export type LineRange = z.infer<typeof lineRangeSchema>;
 
+// The repository rule or team learning a finding applies (ADR-0080).
+const findingRuleSchema = z.object({
+  kind: z.enum(["rule", "learning"]),
+  id: z.string().min(1),
+});
+export type FindingRule = z.infer<typeof findingRuleSchema>;
+
 export const reportedFindingSchema = z.object({
   category: z.string().min(1),
   severity: severitySchema,
@@ -23,6 +42,7 @@ export const reportedFindingSchema = z.object({
   body: z.string().min(1),
   suggestion: z.string().optional(),
   evidence: z.array(z.string()).default([]),
+  rule: findingRuleSchema.optional(),
 });
 export type ReportedFinding = z.infer<typeof reportedFindingSchema>;
 
@@ -81,6 +101,9 @@ export interface Finding extends ReportedFinding {
   fix?: FindingFix;
   // Set by Verify; absent before it runs, which counts as "unchecked".
   verification?: Verification;
+  // Verify found the problem already in the code the change touches: the
+  // change did not bring it in.
+  preExisting?: true;
   // Carried from the earlier review when people replied to this finding.
   replies?: string[];
 }
@@ -118,9 +141,18 @@ export interface ChangeRequest {
   description: string;
   baseSha: string;
   headSha: string;
+  // The head branch, where the platform names one: trackers' task keys are
+  // often in it (ADR-0052).
+  branch?: string;
   // Someone entitled to overrule the verdict did so for this head commit:
   // a blocking verdict then no longer fails the run. The verdict is kept.
   override?: { by: string; reason: string };
+  // `@ocra-cloud remember <note>` comments from people with write access: what
+  // they want future reviews to know (ADR-0040). `ref` names the comment.
+  remember?: { by: string; note: string; ref: string }[];
+  // Findings of the earlier review that someone with write access declined
+  // in their thread, with what they said (ADR-0069).
+  declined?: { by: string; fingerprint: string; title: string; file: string; reason: string }[];
 }
 
 export const riskTierSchema = z.enum(["trivial", "lite", "full"]);

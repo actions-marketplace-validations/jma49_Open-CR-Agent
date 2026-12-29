@@ -1,6 +1,6 @@
 {
   "name": "@open-cr-agent/core",
-  "version": "0.7.0",
+  "version": "0.33.1",
   "description": "Domain types, review pipeline stages and plugin contracts for Open-CR-Agent",
   "keywords": [
     "code-review",
@@ -12,10 +12,10 @@
   "homepage": "https://ocracloud.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jma49/Open-CR-Agent.git",
+    "url": "git+https://github.com/ocrahq/Open-CR-Agent.git",
     "directory": "packages/core"
   },
-  "bugs": "https://github.com/jma49/Open-CR-Agent/issues",
+  "bugs": "https://github.com/ocrahq/Open-CR-Agent/issues",
   "engines": {
     "node": ">=22.19"
   },
@@ -40,7 +40,7 @@
   ],
   "dependencies": {
     "picomatch": "^4.0.7",
-    "undici": "^8.12.3",
+    "undici": "^8.12.4",
     "zod": "^4.6.6"
   },
   "publishConfig": {

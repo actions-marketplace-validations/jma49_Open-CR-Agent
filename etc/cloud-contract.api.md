@@ -12,7 +12,7 @@ export const accountSchema: z.ZodObject<{
 }, z.core.$strip>;
 
 // @public
-export const AGENT_ROLES: readonly ["verifier", "judge", "helper"];
+export const AGENT_ROLES: readonly ["verifier", "judge", "helper", "writer", "fixer"];
 
 // @public (undocumented)
 export type AgentPrefs = z.output<typeof agentPrefsSchema>;
@@ -80,9 +80,11 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
         effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
     }> | null | undefined>>;
     roles: z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodEnum<{
+        fixer: "fixer";
         helper: "helper";
         judge: "judge";
         verifier: "verifier";
+        writer: "writer";
     }> & z.core.$partial, z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodObject<{
         models: z.ZodOptional<z.ZodNullable<z.ZodPipe<z.ZodPipe<z.ZodUnion<readonly [z.ZodArray<z.ZodString>, z.ZodString]>, z.ZodTransform<string[], string | string[]>>, z.ZodArray<z.ZodString>>>>;
         effort: z.ZodPipe<z.ZodOptional<z.ZodUnion<readonly [z.ZodEnum<{
@@ -99,6 +101,10 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
         models?: string[] | null | undefined;
         effort: "high" | "low" | "medium" | "minimal" | "none" | undefined;
     } | null | undefined>>>>>, z.ZodTransform<{
+        fixer?: {
+            models?: string[];
+            effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+        };
         helper?: {
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
@@ -111,7 +117,11 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
         };
-    }, Partial<Record<"helper" | "judge" | "verifier", {
+        writer?: {
+            models?: string[];
+            effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+        };
+    }, Partial<Record<"fixer" | "helper" | "judge" | "verifier" | "writer", {
         models?: string[];
         effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
     }>> | null | undefined>>;
@@ -129,6 +139,10 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
         } | undefined;
     };
     roles?: {
+        fixer?: {
+            models?: string[];
+            effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+        };
         helper?: {
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
@@ -138,6 +152,10 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
         };
         verifier?: {
+            models?: string[];
+            effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+        };
+        writer?: {
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
         };
@@ -156,6 +174,10 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
         } | undefined;
     };
     roles: {
+        fixer?: {
+            models?: string[];
+            effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+        };
         helper?: {
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
@@ -168,6 +190,10 @@ export const agentPrefsSchema: z.ZodPipe<z.ZodObject<{
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
         };
+        writer?: {
+            models?: string[];
+            effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+        };
     };
 }>>;
 
@@ -176,10 +202,15 @@ export type AgentRole = z.infer<typeof agentRoleSchema>;
 
 // @public (undocumented)
 export const agentRoleSchema: z.ZodEnum<{
+    fixer: "fixer";
     helper: "helper";
     judge: "judge";
     verifier: "verifier";
+    writer: "writer";
 }>;
+
+// @public (undocumented)
+export const ATTEMPT_ENDINGS: readonly ["done", "step_cap", "context_window", "stopped_early", "error"];
 
 // @public (undocumented)
 export type BodyIssue = z.infer<typeof bodyIssueSchema>;
@@ -190,11 +221,204 @@ export const bodyIssueSchema: z.ZodObject<{
     message: z.ZodString;
 }, z.core.$strip>;
 
+// @public
+export const CHECK_LOG_LIMITS: {
+    readonly lines: 200;
+    readonly chars: 20000;
+};
+
+// @public
+export function checkLogTail(log: string): string;
+
 // @public (undocumented)
 export const CLOUD_PREFIX = "ocra-";
 
 // @public (undocumented)
 export const cloudModelSchema: z.ZodString;
+
+// @public (undocumented)
+export const CODE_PLATFORMS: readonly ["github", "gitlab"];
+
+// @public (undocumented)
+export type CodePlatform = (typeof CODE_PLATFORMS)[number];
+
+// @public (undocumented)
+export const CONFIG_SCHEMA_ID = "https://ocra.majincheng.com/schema/config.v1.json";
+
+// @public (undocumented)
+export function configJsonSchema(): Record<string, unknown>;
+
+// @public (undocumented)
+export const configSchema: z.ZodObject<{
+    $schema: z.ZodOptional<z.ZodString>;
+    models: z.ZodDefault<z.ZodObject<{
+        top: z.ZodOptional<z.ZodPipe<z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>, z.ZodTransform<string[], string | string[]>>>;
+        standard: z.ZodOptional<z.ZodPipe<z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>, z.ZodTransform<string[], string | string[]>>>;
+        light: z.ZodOptional<z.ZodPipe<z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>, z.ZodTransform<string[], string | string[]>>>;
+    }, z.core.$strict>>;
+    effort: z.ZodDefault<z.ZodObject<{
+        top: z.ZodOptional<z.ZodEnum<{
+            high: "high";
+            low: "low";
+            medium: "medium";
+            minimal: "minimal";
+            none: "none";
+        }>>;
+        standard: z.ZodOptional<z.ZodEnum<{
+            high: "high";
+            low: "low";
+            medium: "medium";
+            minimal: "minimal";
+            none: "none";
+        }>>;
+        light: z.ZodOptional<z.ZodEnum<{
+            high: "high";
+            low: "low";
+            medium: "medium";
+            minimal: "minimal";
+            none: "none";
+        }>>;
+    }, z.core.$strict>>;
+    concurrency: z.ZodOptional<z.ZodNumber>;
+    taskTimeoutMinutes: z.ZodOptional<z.ZodNumber>;
+    runTimeoutMinutes: z.ZodOptional<z.ZodNumber>;
+    verify: z.ZodOptional<z.ZodBoolean>;
+    judge: z.ZodOptional<z.ZodBoolean>;
+    showPreExisting: z.ZodOptional<z.ZodBoolean>;
+    ultra: z.ZodOptional<z.ZodBoolean>;
+    depth: z.ZodOptional<z.ZodEnum<{
+        deep: "deep";
+        quick: "quick";
+        standard: "standard";
+    }>>;
+    minInlineSeverity: z.ZodOptional<z.ZodEnum<{
+        critical: "critical";
+        suggestion: "suggestion";
+        warning: "warning";
+    }>>;
+    maxInlineComments: z.ZodOptional<z.ZodNumber>;
+    walkthrough: z.ZodOptional<z.ZodBoolean>;
+    fixes: z.ZodOptional<z.ZodBoolean>;
+    linkedTasks: z.ZodOptional<z.ZodBoolean>;
+    guidelineScope: z.ZodOptional<z.ZodEnum<{
+        all: "all";
+        matched: "matched";
+        reviewer: "reviewer";
+    }>>;
+    trackers: z.ZodDefault<z.ZodObject<{
+        jira: z.ZodOptional<z.ZodObject<{
+            projects: z.ZodArray<z.ZodString>;
+            server: z.ZodObject<{
+                url: z.ZodURL;
+                tokenEnv: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>;
+            tool: z.ZodString;
+            keyArgument: z.ZodString;
+            arguments: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        }, z.core.$strict>>;
+        tapd: z.ZodOptional<z.ZodObject<{
+            workspace: z.ZodString;
+            server: z.ZodObject<{
+                url: z.ZodURL;
+                tokenEnv: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>;
+            tools: z.ZodObject<{
+                story: z.ZodOptional<z.ZodString>;
+                bug: z.ZodOptional<z.ZodString>;
+                task: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>;
+            keyArgument: z.ZodString;
+            arguments: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>>;
+    projectDocs: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    mergeChecks: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        id: z.ZodString;
+        instruction: z.ZodString;
+    }, z.core.$strict>>>;
+    maxCostUsd: z.ZodOptional<z.ZodNumber>;
+    maxTasks: z.ZodOptional<z.ZodNumber>;
+    sampling: z.ZodOptional<z.ZodObject<{
+        temperature: z.ZodOptional<z.ZodNumber>;
+        seed: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
+    github: z.ZodDefault<z.ZodObject<{
+        requestChanges: z.ZodOptional<z.ZodBoolean>;
+        botLogin: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>>;
+    cloud: z.ZodDefault<z.ZodObject<{
+        shareRepoName: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strict>>;
+    learnings: z.ZodDefault<z.ZodObject<{
+        requireReview: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strict>>;
+    analyzers: z.ZodDefault<z.ZodObject<{
+        semgrep: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strict>>;
+    include: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    exclude: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    runtime: z.ZodOptional<z.ZodUnion<[z.ZodEnum<{
+        direct: "direct";
+        opencode: "opencode";
+    }>, z.ZodString]>>;
+    plugins: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    reviewers: z.ZodDefault<z.ZodRecord<z.ZodString, z.ZodObject<{
+        enabled: z.ZodOptional<z.ZodBoolean>;
+        minTier: z.ZodOptional<z.ZodEnum<{
+            full: "full";
+            lite: "lite";
+            trivial: "trivial";
+        }>>;
+        models: z.ZodOptional<z.ZodPipe<z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>, z.ZodTransform<string[], string | string[]>>>;
+        effort: z.ZodOptional<z.ZodEnum<{
+            high: "high";
+            low: "low";
+            medium: "medium";
+            minimal: "minimal";
+            none: "none";
+        }>>;
+    }, z.core.$strict>>>;
+    roles: z.ZodDefault<z.ZodRecord<z.ZodEnum<{
+        fixer: "fixer";
+        helper: "helper";
+        judge: "judge";
+        verifier: "verifier";
+        writer: "writer";
+    }> & z.core.$partial, z.ZodObject<{
+        models: z.ZodOptional<z.ZodPipe<z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>, z.ZodTransform<string[], string | string[]>>>;
+        effort: z.ZodOptional<z.ZodEnum<{
+            high: "high";
+            low: "low";
+            medium: "medium";
+            minimal: "minimal";
+            none: "none";
+        }>>;
+    }, z.core.$strict>>>;
+    pluginSettings: z.ZodDefault<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
+    providers: z.ZodDefault<z.ZodRecord<z.ZodString, z.ZodObject<{
+        type: z.ZodEnum<{
+            anthropic: "anthropic";
+            "openai-compatible": "openai-compatible";
+        }>;
+        baseUrl: z.ZodURL;
+        apiKeyEnv: z.ZodOptional<z.ZodString>;
+        models: z.ZodRecord<z.ZodString, z.ZodObject<{
+            input: z.ZodNumber;
+            output: z.ZodNumber;
+            cachedInput: z.ZodOptional<z.ZodNumber>;
+            contextWindow: z.ZodOptional<z.ZodInt>;
+        }, z.core.$strict>>;
+        effort: z.ZodOptional<z.ZodEnum<{
+            openai: "openai";
+            openrouter: "openrouter";
+        }>>;
+        toolCalls: z.ZodOptional<z.ZodEnum<{
+            api: "api";
+            text: "text";
+        }>>;
+    }, z.core.$strict>>>;
+    extends: z.ZodOptional<z.ZodString>;
+}, z.core.$strict>;
 
 // @public
 export const DEVICE_ERRORS: readonly ["invalid_request", "invalid_grant", "expired_token", "authorization_pending", "slow_down", "access_denied"];
@@ -245,6 +469,9 @@ export const effortSchema: z.ZodEnum<{
 
 // @public (undocumented)
 export type EffortStyle = (typeof EFFORT_STYLES)[number];
+
+// @public (undocumented)
+export const ENDING_KINDS: readonly ["finished", "failed"];
 
 // @public (undocumented)
 export const ERROR_CODES: readonly ["invalid_body", "body_too_large", "unauthenticated", "bad_origin", "forbidden_for_session", "not_found", "daily_limit", "stale", "version_no_longer_valid", "memory_full", "unknown_provider", "no_key", "path_not_allowed", "upstream_unreachable", "upstream_redirect", "confirm_with_login", "bad_state", "github_exchange", "github_user", "unknown_or_expired", "already_decided", "internal", "invalid_request", "invalid_grant", "expired_token", "authorization_pending", "slow_down", "access_denied"];
@@ -322,17 +549,380 @@ export const errorCodeSchema: z.ZodEnum<{
     version_no_longer_valid: "version_no_longer_valid";
 }>;
 
+// @public (undocumented)
+export const FAILURE_REASONS: readonly ["cancelled", "budget", "error"];
+
+// @public (undocumented)
+export const FILE_STATUSES: readonly ["reviewed", "unchanged", "incomplete", "failed", "unreviewed", "excluded"];
+
+// @public (undocumented)
+export type FileStatus = z.infer<typeof fileStatusSchema>;
+
+// @public (undocumented)
+export const fileStatusSchema: z.ZodEnum<{
+    excluded: "excluded";
+    failed: "failed";
+    incomplete: "incomplete";
+    reviewed: "reviewed";
+    unchanged: "unchanged";
+    unreviewed: "unreviewed";
+}>;
+
+// @public (undocumented)
+export const FINDING_FATES: readonly ["kept", "outside_review", "refuted", "merged", "dropped", "filtered"];
+
+// @public
+export const FINDING_RULE_ID: RegExp;
+
+// @public
+export const FINDING_RULE_KINDS: readonly ["rule", "learning"];
+
+// @public (undocumented)
+export type FindingFate = (typeof FINDING_FATES)[number];
+
 // @public
 export const FINGERPRINT: RegExp;
+
+// @public
+export const FIX_FAILURE_CAUSES: readonly ["timeout", "quota", "refused", "unavailable", "invalid_output", "unknown"];
+
+// @public
+export const FIX_OUTCOMES: readonly ["proposed", "rejected", "not_fixable", "stale", "head_moved"];
+
+// @public
+export const FIX_REASONS: readonly ["declined", "failed", "stale", "unchanged", "unsafe", "too_large", "no_parser", "syntax", "not_candidate"];
+
+// @public
+export const FIX_REJECTIONS: readonly ["declined", "failed", "stale", "unchanged", "unsafe", "too_large", "no_parser", "syntax"];
+
+// @public (undocumented)
+export type FixFailureCause = (typeof FIX_FAILURE_CAUSES)[number];
+
+// @public (undocumented)
+export type FixOutcome = (typeof FIX_OUTCOMES)[number];
+
+// @public (undocumented)
+export type FixReason = (typeof FIX_REASONS)[number];
+
+// @public (undocumented)
+export type FixResult = z.infer<typeof fixResultSchema>;
+
+// @public
+export const fixResultSchema: z.ZodObject<{
+    fingerprint: z.ZodString;
+    headSha: z.ZodString;
+    outcome: z.ZodEnum<{
+        head_moved: "head_moved";
+        not_fixable: "not_fixable";
+        proposed: "proposed";
+        rejected: "rejected";
+        stale: "stale";
+    }>;
+    fix: z.ZodNullable<z.ZodObject<{
+        startLine: z.ZodNumber;
+        endLine: z.ZodNumber;
+        replacement: z.ZodString;
+    }, z.core.$strip>>;
+    reason: z.ZodNullable<z.ZodEnum<{
+        declined: "declined";
+        failed: "failed";
+        no_parser: "no_parser";
+        not_candidate: "not_candidate";
+        stale: "stale";
+        syntax: "syntax";
+        too_large: "too_large";
+        unchanged: "unchanged";
+        unsafe: "unsafe";
+    }>>;
+    cause: z.ZodDefault<z.ZodNullable<z.ZodEnum<{
+        invalid_output: "invalid_output";
+        quota: "quota";
+        refused: "refused";
+        timeout: "timeout";
+        unavailable: "unavailable";
+        unknown: "unknown";
+    }>>>;
+    usage: z.ZodObject<{
+        inputTokens: z.ZodNumber;
+        cachedTokens: z.ZodNumber;
+        outputTokens: z.ZodNumber;
+        reasoningTokens: z.ZodNumber;
+        costUsd: z.ZodNumber;
+    }, z.core.$strip>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export const focusAnswerSchema: z.ZodObject<{
+    choice: z.ZodNullable<z.ZodObject<{
+        index: z.ZodNumber;
+        confirmations: z.ZodNumber;
+    }, z.core.$strict>>;
+}, z.core.$strict>;
+
+// @public (undocumented)
+export type FocusRequest = z.output<typeof focusRequestSchema>;
+
+// @public (undocumented)
+export const focusRequestSchema: z.ZodObject<{
+    repository: z.ZodString;
+    number: z.ZodNumber;
+    headSha: z.ZodString;
+    testEvidence: z.ZodObject<{
+        version: z.ZodLiteral<1>;
+        firstPass: z.ZodOptional<z.ZodObject<{
+            index: z.ZodNumber;
+            confirmations: z.ZodNumber;
+            from: z.ZodNumber;
+            tasks: z.ZodNumber;
+            slots: z.ZodOptional<z.ZodNumber>;
+        }, z.core.$strict>>;
+        baseSha: z.ZodString;
+        historyDepth: z.ZodNumber;
+        suggestions: z.ZodArray<z.ZodObject<{
+            path: z.ZodString;
+            via: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            history: z.ZodOptional<z.ZodObject<{
+                source: z.ZodString;
+                commits: z.ZodNumber;
+                lastSharedAgo: z.ZodNumber;
+            }, z.core.$strict>>;
+            rule: z.ZodOptional<z.ZodObject<{
+                source: z.ZodString;
+                kind: z.ZodLiteral<"line_limit">;
+                lines: z.ZodNumber;
+                limit: z.ZodNumber;
+            }, z.core.$strict>>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>;
+}, z.core.$strict>;
 
 // @public
 export const GATEWAY_PATH: RegExp;
 
 // @public
+export const GENERATE_KINDS: readonly ["tests", "docstrings"];
+
+// @public
+export const GENERATE_OUTCOMES: readonly ["committed", "dry_run", "nothing", "head_moved", "not_writable"];
+
+// @public (undocumented)
+export type GenerateKind = (typeof GENERATE_KINDS)[number];
+
+// @public (undocumented)
+export type GenerateOutcome = (typeof GENERATE_OUTCOMES)[number];
+
+// @public (undocumented)
+export type GenerateResult = z.infer<typeof generateResultSchema>;
+
+// @public
+export const generateResultSchema: z.ZodObject<{
+    kind: z.ZodEnum<{
+        docstrings: "docstrings";
+        tests: "tests";
+    }>;
+    outcome: z.ZodEnum<{
+        committed: "committed";
+        dry_run: "dry_run";
+        head_moved: "head_moved";
+        not_writable: "not_writable";
+        nothing: "nothing";
+    }>;
+    headSha: z.ZodString;
+    commitSha: z.ZodNullable<z.ZodString>;
+    files: z.ZodArray<z.ZodString>;
+    usage: z.ZodObject<{
+        inputTokens: z.ZodNumber;
+        cachedTokens: z.ZodNumber;
+        outputTokens: z.ZodNumber;
+        reasoningTokens: z.ZodNumber;
+        costUsd: z.ZodNumber;
+    }, z.core.$strip>;
+    reason: z.ZodNullable<z.ZodString>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export const GRAPH_BUILD_STATES: readonly ["queued", "running", "done", "failed", "superseded"];
+
+// @public
+export const GRAPH_COMMIT_HEADER = "x-ocra-graph-commit";
+
+// @public (undocumented)
+export type GraphBuildState = (typeof GRAPH_BUILD_STATES)[number];
+
+// @public (undocumented)
+export type GraphRepo = z.infer<typeof graphRepoSchema>;
+
+// @public
+export const graphReposAnswerSchema: z.ZodObject<{
+    repos: z.ZodArray<z.ZodUnknown>;
+}, z.core.$strip>;
+
+// @public
+export const graphRepoSchema: z.ZodObject<{
+    id: z.ZodString;
+    platform: z.ZodEnum<{
+        github: "github";
+        gitlab: "gitlab";
+    }>;
+    host: z.ZodString;
+    fullName: z.ZodString;
+    branch: z.ZodString;
+    latest: z.ZodNullable<z.ZodObject<{
+        commit: z.ZodString;
+        state: z.ZodEnum<{
+            done: "done";
+            failed: "failed";
+            queued: "queued";
+            running: "running";
+            superseded: "superseded";
+        }>;
+        files: z.ZodNullable<z.ZodNumber>;
+        bytes: z.ZodNullable<z.ZodNumber>;
+        truncated: z.ZodBoolean;
+        error: z.ZodNullable<z.ZodString>;
+        finishedAt: z.ZodNullable<z.ZodString>;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
+
+// @public
+export const GUIDELINE_SCOPES: readonly ["all", "matched", "reviewer"];
+
+// @public
 export function isCloudModel(model: string): boolean;
 
 // @public
+export const LEARNING_ID: RegExp;
+
+// @public
+export const LEARNING_PROPOSAL_BRANCH = "ocra/learnings-";
+
+// @public (undocumented)
+export const LEARNING_SOURCES: readonly ["fix-commit", "review-feedback", "document", "remember", "incident", "manual"];
+
+// @public (undocumented)
+export type LearningFrontmatter = z.output<typeof learningFrontmatterSchema>;
+
+// @public
+export const learningFrontmatterSchema: z.ZodObject<{
+    title: z.ZodString;
+    paths: z.ZodArray<z.ZodString>;
+    symbols: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    keywords: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    critical: z.ZodDefault<z.ZodBoolean>;
+    source: z.ZodOptional<z.ZodObject<{
+        kind: z.ZodEnum<{
+            document: "document";
+            "fix-commit": "fix-commit";
+            incident: "incident";
+            manual: "manual";
+            remember: "remember";
+            "review-feedback": "review-feedback";
+        }>;
+        ref: z.ZodOptional<z.ZodString>;
+    }, z.core.$strip>>;
+    created: z.ZodISODate;
+}, z.core.$strip>;
+
+// @public
+export function learningIdOf(path: string): string | undefined;
+
+// @public
+export const LEARNINGS_DIR = ".ocra/learnings";
+
+// @public (undocumented)
+export type LearningSourceKind = (typeof LEARNING_SOURCES)[number];
+
+// @public (undocumented)
+export const LINKED_TASK_TRACKERS: readonly ["github", "gitlab", "jira", "tapd"];
+
+// @public (undocumented)
+export const LIVE_EVENTS_PATH = "/api/live";
+
+// @public
+export const liveAnswerSchema: z.ZodObject<{
+    watch: z.ZodCatch<z.ZodOptional<z.ZodURL>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type LiveBatch = z.input<typeof liveBatchSchema>;
+
+// @public (undocumented)
+export const liveBatchSchema: z.ZodObject<{
+    run: z.ZodObject<{
+        repoHash: z.ZodString;
+        source: z.ZodEnum<{
+            github: "github";
+            gitlab: "gitlab";
+            local: "local";
+        }>;
+        pullRequest: z.ZodOptional<z.ZodObject<{
+            repository: z.ZodString;
+            number: z.ZodNumber;
+        }, z.core.$strip>>;
+    }, z.core.$strip>;
+    events: z.ZodArray<z.ZodObject<{
+        version: z.ZodLiteral<1>;
+        runId: z.ZodString;
+        seq: z.ZodNumber;
+        at: z.ZodISODateTime;
+    }, z.core.$loose>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type LiveFinding = z.infer<typeof liveFindingSchema>;
+
+// @public (undocumented)
+export const liveFindingSchema: z.ZodObject<{
+    id: z.ZodString;
+    fingerprint: z.ZodString;
+    reviewer: z.ZodString;
+    severity: z.ZodEnum<{
+        critical: "critical";
+        suggestion: "suggestion";
+        warning: "warning";
+    }>;
+    category: z.ZodOptional<z.ZodString>;
+    file: z.ZodString;
+    lineStart: z.ZodOptional<z.ZodNumber>;
+    lineEnd: z.ZodOptional<z.ZodNumber>;
+    title: z.ZodString;
+    body: z.ZodString;
+    suggestion: z.ZodOptional<z.ZodString>;
+    verification: z.ZodOptional<z.ZodEnum<{
+        confirmed: "confirmed";
+        uncertain: "uncertain";
+        unchecked: "unchecked";
+    }>>;
+    preExisting: z.ZodOptional<z.ZodLiteral<true>>;
+    dropped: z.ZodOptional<z.ZodLiteral<true>>;
+    settled: z.ZodOptional<z.ZodLiteral<true>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type LiveRun = z.infer<typeof liveRunSchema>;
+
+// @public (undocumented)
+export const liveRunSchema: z.ZodObject<{
+    repoHash: z.ZodString;
+    source: z.ZodEnum<{
+        github: "github";
+        gitlab: "gitlab";
+        local: "local";
+    }>;
+    pullRequest: z.ZodOptional<z.ZodObject<{
+        repository: z.ZodString;
+        number: z.ZodNumber;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
+
+// @public
 export const MAX_CHAIN = 4;
+
+// @public
+export const MAX_EVIDENCE = 5;
+
+// @public
+export const MAX_EVIDENCE_FIELD = 300;
 
 // @public
 export const MAX_FIELD = 4096;
@@ -341,13 +931,97 @@ export const MAX_FIELD = 4096;
 export const MAX_FINDINGS = 200;
 
 // @public
+export const MAX_FIX_INSTRUCTIONS = 4000;
+
+// @public
+export const MAX_GENERATED_FILES = 20;
+
+// @public
+export const MAX_GRAPH_REPOS = 100;
+
+// @public
+export const MAX_LEARNING_BODY = 4000;
+
+// @public
+export const MAX_LEARNING_BYTES = 16384;
+
+// @public
+export const MAX_LEARNINGS = 500;
+
+// @public
+export const MAX_LINKED_TASKS = 3;
+
+// @public
+export const MAX_LIVE_BATCH = 100;
+
+// @public
+export const MAX_LIVE_BATCH_BYTES = 524288;
+
+// @public
+export const MAX_LIVE_EVENTS = 5000;
+
+// @public
 export const MAX_MEMORY_PER_REPO = 500;
+
+// @public
+export const MAX_MEND_CHECKS = 3;
+
+// @public
+export const MAX_MEND_CONFLICTS = 50;
+
+// @public
+export const MAX_MEND_FINDINGS = 200;
+
+// @public
+export const MAX_MERGE_CHECK_INSTRUCTION = 500;
+
+// @public
+export const MAX_MERGE_CHECKS = 20;
+
+// @public
+export const MAX_RESOLVED_CHARS = 400000;
 
 // @public
 export const MAX_REVIEWERS = 40;
 
 // @public
+export const MAX_RULE_TEXT = 2000;
+
+// @public
+export const MAX_RULES_MARKDOWN_CHARS = 20000;
+
+// @public
+export const MAX_TIMEOUT_MINUTES = 35791;
+
+// @public
 export const MAX_TOTAL_BYTES = 262144;
+
+// @public (undocumented)
+export const MAX_TRACE_ATTEMPTS = 8;
+
+// @public
+export const MAX_TRACE_BYTES = 786432;
+
+// @public
+export const MAX_TRACE_CALLS = 500;
+
+// @public
+export const MAX_TRACE_FINDINGS = 500;
+
+// @public
+export const MAX_TRACE_PATHS = 200;
+
+// @public
+export const MAX_TRACE_TASKS = 500;
+
+// @public
+export const MAX_TRACE_TEXT = 1000;
+
+// @public (undocumented)
+export const MAX_WALKTHROUGH_FILES = 200;
+
+// @public
+export const MAX_WALKTHROUGH_GROUPS = 12;
 
 // @public
 export const memoryAnswerSchema: z.ZodObject<{
@@ -368,6 +1042,205 @@ export const memoryEntrySchema: z.ZodObject<{
     reason: z.ZodString;
     createdAt: z.ZodString;
 }, z.core.$strip>;
+
+// @public
+export const MEND_ITEM_OUTCOMES: readonly ["fixed", "proposed", "rejected", "deferred", "needs_human", "gone"];
+
+// @public
+export const MEND_ITEM_REASONS: readonly ["declined", "failed", "stale", "unchanged", "unsafe", "too_large", "no_parser", "syntax", "not_candidate", "out_of_scope", "protected", "tamper", "unresolved", "unsure", "unchecked", "overlap", "no_room", "attempts", "conflicts", "head_moved", "not_writable"];
+
+// @public
+export const MEND_LEVELS: readonly ["propose", "commit"];
+
+// @public
+export const MEND_OUTCOMES: readonly ["committed", "proposed", "nothing", "stopped", "head_moved", "not_writable", "waiting"];
+
+// @public
+export const MEND_STOPS: readonly ["rounds", "spend"];
+
+// @public
+export const mendFindingsSchema: z.ZodArray<z.ZodObject<{
+    fingerprint: z.ZodString;
+    reviewer: z.ZodString;
+    severity: z.ZodEnum<{
+        critical: "critical";
+        suggestion: "suggestion";
+        warning: "warning";
+    }>;
+    category: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+    verification: z.ZodCatch<z.ZodNullable<z.ZodEnum<{
+        confirmed: "confirmed";
+        uncertain: "uncertain";
+        unchecked: "unchecked";
+    }>>>;
+    file: z.ZodString;
+    lineStart: z.ZodCatch<z.ZodNullable<z.ZodNumber>>;
+    lineEnd: z.ZodCatch<z.ZodNullable<z.ZodNumber>>;
+    title: z.ZodString;
+    body: z.ZodString;
+    suggestion: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+    code: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+    fix: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        startLine: z.ZodNumber;
+        endLine: z.ZodNumber;
+        replacement: z.ZodString;
+    }, z.core.$strip>>>;
+    evidence: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
+    rule: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        kind: z.ZodEnum<{
+            learning: "learning";
+            rule: "rule";
+        }>;
+        id: z.ZodString;
+    }, z.core.$strip>>>;
+    lowConfidence: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+    redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+    truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+}, z.core.$strip>>;
+
+// @public (undocumented)
+export type MendItemOutcome = (typeof MEND_ITEM_OUTCOMES)[number];
+
+// @public (undocumented)
+export type MendItemReason = (typeof MEND_ITEM_REASONS)[number];
+
+// @public (undocumented)
+export type MendLevel = (typeof MEND_LEVELS)[number];
+
+// @public (undocumented)
+export type MendOutcome = (typeof MEND_OUTCOMES)[number];
+
+// @public (undocumented)
+export type MendResult = z.infer<typeof mendResultSchema>;
+
+// @public
+export const mendResultSchema: z.ZodObject<{
+    headSha: z.ZodString;
+    outcome: z.ZodEnum<{
+        committed: "committed";
+        head_moved: "head_moved";
+        not_writable: "not_writable";
+        nothing: "nothing";
+        proposed: "proposed";
+        stopped: "stopped";
+        waiting: "waiting";
+    }>;
+    stopped: z.ZodNullable<z.ZodEnum<{
+        rounds: "rounds";
+        spend: "spend";
+    }>>;
+    commitSha: z.ZodNullable<z.ZodString>;
+    mergeParent: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+    items: z.ZodArray<z.ZodObject<{
+        fingerprint: z.ZodString;
+        check: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+        conflict: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+        resolved: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+        regions: z.ZodDefault<z.ZodArray<z.ZodObject<{
+            line: z.ZodNumber;
+            ours: z.ZodString;
+            theirs: z.ZodString;
+            resolved: z.ZodString;
+        }, z.core.$strip>>>;
+        outcome: z.ZodEnum<{
+            deferred: "deferred";
+            fixed: "fixed";
+            gone: "gone";
+            needs_human: "needs_human";
+            proposed: "proposed";
+            rejected: "rejected";
+        }>;
+        reason: z.ZodNullable<z.ZodEnum<{
+            attempts: "attempts";
+            conflicts: "conflicts";
+            declined: "declined";
+            failed: "failed";
+            head_moved: "head_moved";
+            no_parser: "no_parser";
+            no_room: "no_room";
+            not_candidate: "not_candidate";
+            not_writable: "not_writable";
+            out_of_scope: "out_of_scope";
+            overlap: "overlap";
+            protected: "protected";
+            stale: "stale";
+            syntax: "syntax";
+            tamper: "tamper";
+            too_large: "too_large";
+            unchanged: "unchanged";
+            unchecked: "unchecked";
+            unresolved: "unresolved";
+            unsafe: "unsafe";
+            unsure: "unsure";
+        }>>;
+        cause: z.ZodDefault<z.ZodNullable<z.ZodEnum<{
+            invalid_output: "invalid_output";
+            quota: "quota";
+            refused: "refused";
+            timeout: "timeout";
+            unavailable: "unavailable";
+            unknown: "unknown";
+        }>>>;
+        edits: z.ZodArray<z.ZodObject<{
+            path: z.ZodString;
+            startLine: z.ZodNumber;
+            endLine: z.ZodNumber;
+            replacement: z.ZodString;
+        }, z.core.$strip>>;
+    }, z.core.$strip>>;
+    state: z.ZodObject<{
+        rounds: z.ZodNumber;
+        costUsd: z.ZodNumber;
+        items: z.ZodRecord<z.ZodString, z.ZodObject<{
+            attempts: z.ZodNumber;
+            closed: z.ZodOptional<z.ZodEnum<{
+                gone: "gone";
+                needs_human: "needs_human";
+            }>>;
+        }, z.core.$strip>>;
+    }, z.core.$strip>;
+    usage: z.ZodObject<{
+        inputTokens: z.ZodNumber;
+        cachedTokens: z.ZodNumber;
+        outputTokens: z.ZodNumber;
+        reasoningTokens: z.ZodNumber;
+        costUsd: z.ZodNumber;
+    }, z.core.$strip>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type MendState = z.infer<typeof mendStateSchema>;
+
+// @public
+export const mendStateSchema: z.ZodObject<{
+    rounds: z.ZodNumber;
+    costUsd: z.ZodNumber;
+    items: z.ZodRecord<z.ZodString, z.ZodObject<{
+        attempts: z.ZodNumber;
+        closed: z.ZodOptional<z.ZodEnum<{
+            gone: "gone";
+            needs_human: "needs_human";
+        }>>;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
+
+// @public
+export const MERGE_CHECK_ID: RegExp;
+
+// @public
+export const MERGE_CHECK_OUTCOMES: readonly ["passed", "failed", "inconclusive"];
+
+// @public (undocumented)
+export type MergeCheck = z.output<typeof mergeCheckSchema>;
+
+// @public (undocumented)
+export type MergeCheckOutcome = (typeof MERGE_CHECK_OUTCOMES)[number];
+
+// @public
+export const mergeCheckSchema: z.ZodObject<{
+    id: z.ZodString;
+    instruction: z.ZodString;
+}, z.core.$strict>;
 
 // @public (undocumented)
 export const MODEL_ID: RegExp;
@@ -397,6 +1270,16 @@ export const modelChainsSchema: z.ZodPipe<z.ZodObject<{
 }>>;
 
 // @public (undocumented)
+export type ModelPrice = z.infer<typeof modelPriceSchema>;
+
+// @public
+export const modelPriceSchema: z.ZodObject<{
+    input: z.ZodNumber;
+    output: z.ZodNumber;
+    cachedInput: z.ZodOptional<z.ZodNumber>;
+}, z.core.$strip>;
+
+// @public (undocumented)
 export type ModelTier = z.infer<typeof modelTierSchema>;
 
 // @public (undocumented)
@@ -405,6 +1288,15 @@ export const modelTierSchema: z.ZodEnum<{
     standard: "standard";
     top: "top";
 }>;
+
+// @public
+export function normaliseRemote(url: string): string | undefined;
+
+// @public (undocumented)
+export type OcraConfig = z.output<typeof configSchema>;
+
+// @public
+export type OcraConfigInput = z.input<typeof configSchema>;
 
 // @public
 export const preferencesAnswerSchema: z.ZodRecord<z.ZodString, z.ZodUnknown>;
@@ -493,9 +1385,11 @@ export const preferencesUpdateSchema: z.ZodObject<{
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
         }> | null | undefined>>;
         roles: z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodEnum<{
+            fixer: "fixer";
             helper: "helper";
             judge: "judge";
             verifier: "verifier";
+            writer: "writer";
         }> & z.core.$partial, z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodObject<{
             models: z.ZodOptional<z.ZodNullable<z.ZodPipe<z.ZodPipe<z.ZodUnion<readonly [z.ZodArray<z.ZodString>, z.ZodString]>, z.ZodTransform<string[], string | string[]>>, z.ZodArray<z.ZodString>>>>;
             effort: z.ZodPipe<z.ZodOptional<z.ZodUnion<readonly [z.ZodEnum<{
@@ -512,6 +1406,10 @@ export const preferencesUpdateSchema: z.ZodObject<{
             models?: string[] | null | undefined;
             effort: "high" | "low" | "medium" | "minimal" | "none" | undefined;
         } | null | undefined>>>>>, z.ZodTransform<{
+            fixer?: {
+                models?: string[];
+                effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+            };
             helper?: {
                 models?: string[];
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
@@ -524,7 +1422,11 @@ export const preferencesUpdateSchema: z.ZodObject<{
                 models?: string[];
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
             };
-        }, Partial<Record<"helper" | "judge" | "verifier", {
+            writer?: {
+                models?: string[];
+                effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+            };
+        }, Partial<Record<"fixer" | "helper" | "judge" | "verifier" | "writer", {
             models?: string[];
             effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
         }>> | null | undefined>>;
@@ -542,6 +1444,10 @@ export const preferencesUpdateSchema: z.ZodObject<{
             } | undefined;
         };
         roles?: {
+            fixer?: {
+                models?: string[];
+                effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+            };
             helper?: {
                 models?: string[];
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
@@ -551,6 +1457,10 @@ export const preferencesUpdateSchema: z.ZodObject<{
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
             };
             verifier?: {
+                models?: string[];
+                effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+            };
+            writer?: {
                 models?: string[];
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
             };
@@ -569,6 +1479,10 @@ export const preferencesUpdateSchema: z.ZodObject<{
             } | undefined;
         };
         roles: {
+            fixer?: {
+                models?: string[];
+                effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+            };
             helper?: {
                 models?: string[];
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
@@ -581,10 +1495,19 @@ export const preferencesUpdateSchema: z.ZodObject<{
                 models?: string[];
                 effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
             };
+            writer?: {
+                models?: string[];
+                effort?: NonNullable<"high" | "low" | "medium" | "minimal" | "none" | undefined>;
+            };
         };
     }>>>>;
     settings: z.ZodOptional<z.ZodNullable<z.ZodPipe<z.ZodObject<{
         ultra: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        depth: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+            deep: "deep";
+            quick: "quick";
+            standard: "standard";
+        }>>>;
         concurrency: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
         taskTimeoutMinutes: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
         runTimeoutMinutes: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
@@ -592,6 +1515,14 @@ export const preferencesUpdateSchema: z.ZodObject<{
         maxTasks: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
         verify: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
         judge: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        minInlineSeverity: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+            critical: "critical";
+            suggestion: "suggestion";
+            warning: "warning";
+        }>>>;
+        maxInlineComments: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        linkedTasks: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        fixes: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
         sampling: z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodObject<{
             temperature: z.ZodOptional<z.ZodNumber>;
             seed: z.ZodOptional<z.ZodNumber>;
@@ -605,6 +1536,7 @@ export const preferencesUpdateSchema: z.ZodObject<{
         include: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
         exclude: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
         rules: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodObject<{
+            id: z.ZodOptional<z.ZodString>;
             path: z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>;
             rule: z.ZodPipe<z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>, z.ZodString>;
         }, z.core.$strict>>>>;
@@ -612,6 +1544,7 @@ export const preferencesUpdateSchema: z.ZodObject<{
         pluginSettings: z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>>;
     }, z.core.$strict>, z.ZodTransform<{
         ultra?: NonNullable<boolean | null | undefined>;
+        depth?: NonNullable<"deep" | "quick" | "standard" | null | undefined>;
         concurrency?: number;
         taskTimeoutMinutes?: number;
         runTimeoutMinutes?: number;
@@ -619,6 +1552,10 @@ export const preferencesUpdateSchema: z.ZodObject<{
         maxTasks?: number;
         verify?: NonNullable<boolean | null | undefined>;
         judge?: NonNullable<boolean | null | undefined>;
+        minInlineSeverity?: NonNullable<"critical" | "suggestion" | "warning" | null | undefined>;
+        maxInlineComments?: number;
+        linkedTasks?: NonNullable<boolean | null | undefined>;
+        fixes?: NonNullable<boolean | null | undefined>;
         sampling?: {
             temperature?: number;
             seed?: number;
@@ -626,6 +1563,7 @@ export const preferencesUpdateSchema: z.ZodObject<{
         include?: string[];
         exclude?: string[];
         rules?: {
+            id?: string | undefined;
             path: string | string[];
             rule: string;
         }[];
@@ -633,6 +1571,7 @@ export const preferencesUpdateSchema: z.ZodObject<{
         pluginSettings?: Record<string, unknown>;
     }, {
         ultra?: boolean | null | undefined;
+        depth?: "deep" | "quick" | "standard" | null | undefined;
         concurrency?: number | null | undefined;
         taskTimeoutMinutes?: number | null | undefined;
         runTimeoutMinutes?: number | null | undefined;
@@ -640,6 +1579,10 @@ export const preferencesUpdateSchema: z.ZodObject<{
         maxTasks?: number | null | undefined;
         verify?: boolean | null | undefined;
         judge?: boolean | null | undefined;
+        minInlineSeverity?: "critical" | "suggestion" | "warning" | null | undefined;
+        maxInlineComments?: number | null | undefined;
+        linkedTasks?: boolean | null | undefined;
+        fixes?: boolean | null | undefined;
         sampling: {
             temperature?: number;
             seed?: number;
@@ -647,6 +1590,7 @@ export const preferencesUpdateSchema: z.ZodObject<{
         include?: string[] | null | undefined;
         exclude?: string[] | null | undefined;
         rules?: {
+            id?: string | undefined;
             path: string | string[];
             rule: string;
         }[] | null | undefined;
@@ -670,6 +1614,7 @@ export const providerEntrySchema: z.ZodObject<{
     name: z.ZodString;
     paths: z.ZodArray<z.ZodUnknown>;
     effort: z.ZodOptional<z.ZodUnknown>;
+    prices: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
 }, z.core.$strip>;
 
 // @public (undocumented)
@@ -679,6 +1624,9 @@ export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const providersAnswerSchema: z.ZodObject<{
     providers: z.ZodArray<z.ZodUnknown>;
 }, z.core.$strip>;
+
+// @public (undocumented)
+export function readReviewEvent(value: unknown): ReviewEvent | undefined;
 
 // @public
 export function redact(text: string): {
@@ -714,7 +1662,26 @@ export const rememberRequestSchema: z.ZodObject<{
 export const REPO_HASH: RegExp;
 
 // @public
+export const REPOSITORY_URL: RegExp;
+
+// @public
+export const REVIEW_DEPTHS: readonly ["quick", "standard", "deep"];
+
+// @public (undocumented)
+export const REVIEW_EVENT_VERSION = 1;
+
+// @public
 export const REVIEW_SOURCES: readonly ["local", "github", "gitlab"];
+
+// @public (undocumented)
+export type ReviewDepth = z.infer<typeof reviewDepthSchema>;
+
+// @public (undocumented)
+export const reviewDepthSchema: z.ZodEnum<{
+    deep: "deep";
+    quick: "quick";
+    standard: "standard";
+}>;
 
 // @public
 export const REVIEWER_ID: RegExp;
@@ -737,11 +1704,166 @@ export const reviewerCountsSchema: z.ZodObject<{
 }, z.core.$strip>;
 
 // @public (undocumented)
+export type ReviewEvent = z.infer<typeof reviewEventSchema>;
+
+// @public (undocumented)
+export const reviewEventEnvelopeSchema: z.ZodObject<{
+    version: z.ZodLiteral<1>;
+    runId: z.ZodString;
+    seq: z.ZodNumber;
+    at: z.ZodISODateTime;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type ReviewEventKind = ReviewEvent["kind"];
+
+// @public (undocumented)
+export const reviewEventSchema: z.ZodIntersection<z.ZodObject<{
+    version: z.ZodLiteral<1>;
+    runId: z.ZodString;
+    seq: z.ZodNumber;
+    at: z.ZodISODateTime;
+}, z.core.$strip>, z.ZodDiscriminatedUnion<readonly [z.ZodObject<{
+    kind: z.ZodLiteral<"started">;
+    data: z.ZodObject<{
+        target: z.ZodString;
+        tier: z.ZodOptional<z.ZodEnum<{
+            full: "full";
+            lite: "lite";
+            trivial: "trivial";
+        }>>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"stage">;
+    data: z.ZodObject<{
+        stage: z.ZodEnum<{
+            bundle: "bundle";
+            filter: "filter";
+            fix: "fix";
+            judge: "judge";
+            plan: "plan";
+            review: "review";
+            select: "select";
+            verify: "verify";
+        }>;
+        files: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        excluded: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"task.started">;
+    data: z.ZodObject<{
+        taskId: z.ZodString;
+        reviewer: z.ZodString;
+        files: z.ZodArray<z.ZodString>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"task.finished">;
+    data: z.ZodObject<{
+        taskId: z.ZodString;
+        status: z.ZodEnum<{
+            cancelled: "cancelled";
+            completed: "completed";
+            failed: "failed";
+            timed_out: "timed_out";
+        }>;
+        steps: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"file.finished">;
+    data: z.ZodObject<{
+        path: z.ZodString;
+        status: z.ZodEnum<{
+            excluded: "excluded";
+            failed: "failed";
+            incomplete: "incomplete";
+            reviewed: "reviewed";
+            unchanged: "unchanged";
+            unreviewed: "unreviewed";
+        }>;
+        error: z.ZodOptional<z.ZodString>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"finding">;
+    data: z.ZodObject<{
+        id: z.ZodString;
+        fingerprint: z.ZodString;
+        reviewer: z.ZodString;
+        severity: z.ZodEnum<{
+            critical: "critical";
+            suggestion: "suggestion";
+            warning: "warning";
+        }>;
+        category: z.ZodOptional<z.ZodString>;
+        file: z.ZodString;
+        lineStart: z.ZodOptional<z.ZodNumber>;
+        lineEnd: z.ZodOptional<z.ZodNumber>;
+        title: z.ZodString;
+        body: z.ZodString;
+        suggestion: z.ZodOptional<z.ZodString>;
+        verification: z.ZodOptional<z.ZodEnum<{
+            confirmed: "confirmed";
+            uncertain: "uncertain";
+            unchecked: "unchecked";
+        }>>;
+        preExisting: z.ZodOptional<z.ZodLiteral<true>>;
+        dropped: z.ZodOptional<z.ZodLiteral<true>>;
+        settled: z.ZodOptional<z.ZodLiteral<true>>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"warning">;
+    data: z.ZodObject<{
+        message: z.ZodString;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"usage">;
+    data: z.ZodObject<{
+        inputTokens: z.ZodNumber;
+        cachedTokens: z.ZodNumber;
+        outputTokens: z.ZodNumber;
+        reasoningTokens: z.ZodNumber;
+        costUsd: z.ZodNumber;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"finished">;
+    data: z.ZodObject<{
+        verdict: z.ZodEnum<{
+            approved: "approved";
+            approved_with_comments: "approved_with_comments";
+            minor_issues: "minor_issues";
+            significant_concerns: "significant_concerns";
+        }>;
+        complete: z.ZodBoolean;
+        usage: z.ZodObject<{
+            inputTokens: z.ZodNumber;
+            cachedTokens: z.ZodNumber;
+            outputTokens: z.ZodNumber;
+            reasoningTokens: z.ZodNumber;
+            costUsd: z.ZodNumber;
+        }, z.core.$strip>;
+    }, z.core.$strip>;
+}, z.core.$strip>, z.ZodObject<{
+    kind: z.ZodLiteral<"failed">;
+    data: z.ZodObject<{
+        reason: z.ZodEnum<{
+            budget: "budget";
+            cancelled: "cancelled";
+            error: "error";
+        }>;
+        message: z.ZodOptional<z.ZodString>;
+    }, z.core.$strip>;
+}, z.core.$strip>], "kind">>;
+
+// @public (undocumented)
 export type ReviewSettings = z.output<typeof reviewSettingsSchema>;
 
 // @public
 export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     ultra: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    depth: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+        deep: "deep";
+        quick: "quick";
+        standard: "standard";
+    }>>>;
     concurrency: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     taskTimeoutMinutes: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     runTimeoutMinutes: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
@@ -749,6 +1871,14 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     maxTasks: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     verify: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
     judge: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    minInlineSeverity: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+        critical: "critical";
+        suggestion: "suggestion";
+        warning: "warning";
+    }>>>;
+    maxInlineComments: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    linkedTasks: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    fixes: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
     sampling: z.ZodPipe<z.ZodOptional<z.ZodNullable<z.ZodObject<{
         temperature: z.ZodOptional<z.ZodNumber>;
         seed: z.ZodOptional<z.ZodNumber>;
@@ -762,6 +1892,7 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     include: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
     exclude: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
     rules: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodObject<{
+        id: z.ZodOptional<z.ZodString>;
         path: z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>;
         rule: z.ZodPipe<z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>, z.ZodString>;
     }, z.core.$strict>>>>;
@@ -769,6 +1900,7 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     pluginSettings: z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodUnknown>>>;
 }, z.core.$strict>, z.ZodTransform<{
     ultra?: NonNullable<boolean | null | undefined>;
+    depth?: NonNullable<"deep" | "quick" | "standard" | null | undefined>;
     concurrency?: number;
     taskTimeoutMinutes?: number;
     runTimeoutMinutes?: number;
@@ -776,6 +1908,10 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     maxTasks?: number;
     verify?: NonNullable<boolean | null | undefined>;
     judge?: NonNullable<boolean | null | undefined>;
+    minInlineSeverity?: NonNullable<"critical" | "suggestion" | "warning" | null | undefined>;
+    maxInlineComments?: number;
+    linkedTasks?: NonNullable<boolean | null | undefined>;
+    fixes?: NonNullable<boolean | null | undefined>;
     sampling?: {
         temperature?: number;
         seed?: number;
@@ -783,6 +1919,7 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     include?: string[];
     exclude?: string[];
     rules?: {
+        id?: string | undefined;
         path: string | string[];
         rule: string;
     }[];
@@ -790,6 +1927,7 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     pluginSettings?: Record<string, unknown>;
 }, {
     ultra?: boolean | null | undefined;
+    depth?: "deep" | "quick" | "standard" | null | undefined;
     concurrency?: number | null | undefined;
     taskTimeoutMinutes?: number | null | undefined;
     runTimeoutMinutes?: number | null | undefined;
@@ -797,6 +1935,10 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     maxTasks?: number | null | undefined;
     verify?: boolean | null | undefined;
     judge?: boolean | null | undefined;
+    minInlineSeverity?: "critical" | "suggestion" | "warning" | null | undefined;
+    maxInlineComments?: number | null | undefined;
+    linkedTasks?: boolean | null | undefined;
+    fixes?: boolean | null | undefined;
     sampling: {
         temperature?: number;
         seed?: number;
@@ -804,6 +1946,7 @@ export const reviewSettingsSchema: z.ZodPipe<z.ZodObject<{
     include?: string[] | null | undefined;
     exclude?: string[] | null | undefined;
     rules?: {
+        id?: string | undefined;
         path: string | string[];
         rule: string;
     }[] | null | undefined;
@@ -824,7 +1967,7 @@ export const reviewSourceSchema: z.ZodEnum<{
 // @public (undocumented)
 export type ReviewUpload = z.input<typeof reviewUploadSchema>;
 
-// @public
+// @public (undocumented)
 export const reviewUploadSchema: z.ZodObject<{
     runId: z.ZodString;
     repoHash: z.ZodString;
@@ -885,6 +2028,8 @@ export const reviewUploadSchema: z.ZodObject<{
     outcomes: z.ZodCatch<z.ZodOptional<z.ZodObject<{
         fixed: z.ZodCatch<z.ZodNumber>;
         dismissed: z.ZodCatch<z.ZodNumber>;
+        fixedFingerprints: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodCatch<z.ZodNullable<z.ZodString>>>>>;
+        dismissedFingerprints: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodCatch<z.ZodNullable<z.ZodString>>>>>;
     }, z.core.$strip>>>;
     findingList: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodCatch<z.ZodNullable<z.ZodObject<{
         fingerprint: z.ZodString;
@@ -907,9 +2052,227 @@ export const reviewUploadSchema: z.ZodObject<{
         body: z.ZodString;
         suggestion: z.ZodCatch<z.ZodNullable<z.ZodString>>;
         code: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+        fix: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+            startLine: z.ZodNumber;
+            endLine: z.ZodNumber;
+            replacement: z.ZodString;
+        }, z.core.$strip>>>;
+        evidence: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
+        rule: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+            kind: z.ZodEnum<{
+                learning: "learning";
+                rule: "rule";
+            }>;
+            id: z.ZodString;
+        }, z.core.$strip>>>;
+        lowConfidence: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
         redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
         truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
     }, z.core.$strip>>>>>>;
+    walkthrough: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        overview: z.ZodString;
+        groups: z.ZodArray<z.ZodObject<{
+            title: z.ZodString;
+            files: z.ZodArray<z.ZodString>;
+            note: z.ZodString;
+        }, z.core.$strip>>;
+        diagram: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+        redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+        truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+    }, z.core.$strip>>>;
+    linkedTasks: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodCatch<z.ZodNullable<z.ZodObject<{
+        tracker: z.ZodEnum<{
+            github: "github";
+            gitlab: "gitlab";
+            jira: "jira";
+            tapd: "tapd";
+        }>;
+        key: z.ZodString;
+        url: z.ZodCatch<z.ZodOptional<z.ZodURL>>;
+        state: z.ZodCatch<z.ZodNullable<z.ZodEnum<{
+            closed: "closed";
+            open: "open";
+        }>>>;
+        title: z.ZodCatch<z.ZodOptional<z.ZodString>>;
+        labels: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
+    }, z.core.$strip>>>>>>;
+    learnings: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodCatch<z.ZodNullable<z.ZodString>>>>>;
+    mergeChecks: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodCatch<z.ZodNullable<z.ZodObject<{
+        id: z.ZodString;
+        outcome: z.ZodEnum<{
+            failed: "failed";
+            inconclusive: "inconclusive";
+            passed: "passed";
+        }>;
+        reason: z.ZodCatch<z.ZodOptional<z.ZodString>>;
+        redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+        truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+    }, z.core.$strip>>>>>>;
+    pullRequest: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        repository: z.ZodString;
+        number: z.ZodNumber;
+        headSha: z.ZodString;
+        testEvidence: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+            version: z.ZodLiteral<1>;
+            firstPass: z.ZodOptional<z.ZodObject<{
+                index: z.ZodNumber;
+                confirmations: z.ZodNumber;
+                from: z.ZodNumber;
+                tasks: z.ZodNumber;
+                slots: z.ZodOptional<z.ZodNumber>;
+            }, z.core.$strict>>;
+            baseSha: z.ZodString;
+            historyDepth: z.ZodNumber;
+            suggestions: z.ZodArray<z.ZodObject<{
+                path: z.ZodString;
+                via: z.ZodOptional<z.ZodArray<z.ZodString>>;
+                history: z.ZodOptional<z.ZodObject<{
+                    source: z.ZodString;
+                    commits: z.ZodNumber;
+                    lastSharedAgo: z.ZodNumber;
+                }, z.core.$strict>>;
+                rule: z.ZodOptional<z.ZodObject<{
+                    source: z.ZodString;
+                    kind: z.ZodLiteral<"line_limit">;
+                    lines: z.ZodNumber;
+                    limit: z.ZodNumber;
+                }, z.core.$strict>>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>>>;
+    }, z.core.$strip>>>;
+    repo: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        name: z.ZodString;
+        url: z.ZodCatch<z.ZodOptional<z.ZodString>>;
+    }, z.core.$strip>>>;
+    trace: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        startedAt: z.ZodISODateTime;
+        ms: z.ZodNumber;
+        stages: z.ZodArray<z.ZodObject<{
+            stage: z.ZodEnum<{
+                bundle: "bundle";
+                filter: "filter";
+                fix: "fix";
+                judge: "judge";
+                plan: "plan";
+                review: "review";
+                select: "select";
+                verify: "verify";
+            }>;
+            startMs: z.ZodNumber;
+            ms: z.ZodNumber;
+        }, z.core.$strip>>;
+        tasks: z.ZodArray<z.ZodObject<{
+            id: z.ZodString;
+            reviewer: z.ZodString;
+            bundle: z.ZodString;
+            files: z.ZodArray<z.ZodString>;
+            status: z.ZodEnum<{
+                cancelled: "cancelled";
+                completed: "completed";
+                failed: "failed";
+                timed_out: "timed_out";
+            }>;
+            startMs: z.ZodOptional<z.ZodNumber>;
+            ms: z.ZodOptional<z.ZodNumber>;
+            reused: z.ZodOptional<z.ZodLiteral<true>>;
+            usage: z.ZodObject<{
+                inputTokens: z.ZodNumber;
+                cachedTokens: z.ZodNumber;
+                outputTokens: z.ZodNumber;
+                reasoningTokens: z.ZodNumber;
+                costUsd: z.ZodNumber;
+            }, z.core.$strip>;
+            attempts: z.ZodArray<z.ZodObject<{
+                model: z.ZodString;
+                startMs: z.ZodNumber;
+                ms: z.ZodNumber;
+                steps: z.ZodNumber;
+                tools: z.ZodRecord<z.ZodString, z.ZodNumber>;
+                ending: z.ZodEnum<{
+                    context_window: "context_window";
+                    done: "done";
+                    error: "error";
+                    step_cap: "step_cap";
+                    stopped_early: "stopped_early";
+                }>;
+                read: z.ZodArray<z.ZodString>;
+                searches: z.ZodNumber;
+                usage: z.ZodObject<{
+                    inputTokens: z.ZodNumber;
+                    cachedTokens: z.ZodNumber;
+                    outputTokens: z.ZodNumber;
+                    reasoningTokens: z.ZodNumber;
+                    costUsd: z.ZodNumber;
+                }, z.core.$strip>;
+            }, z.core.$strip>>;
+        }, z.core.$strip>>;
+        calls: z.ZodArray<z.ZodObject<{
+            agent: z.ZodString;
+            stage: z.ZodOptional<z.ZodEnum<{
+                bundle: "bundle";
+                filter: "filter";
+                fix: "fix";
+                judge: "judge";
+                plan: "plan";
+                review: "review";
+                select: "select";
+                verify: "verify";
+            }>>;
+            model: z.ZodOptional<z.ZodString>;
+            startMs: z.ZodNumber;
+            ms: z.ZodNumber;
+            usage: z.ZodObject<{
+                inputTokens: z.ZodNumber;
+                cachedTokens: z.ZodNumber;
+                outputTokens: z.ZodNumber;
+                reasoningTokens: z.ZodNumber;
+                costUsd: z.ZodNumber;
+            }, z.core.$strip>;
+            failed: z.ZodOptional<z.ZodLiteral<true>>;
+        }, z.core.$strip>>;
+        findings: z.ZodArray<z.ZodObject<{
+            fingerprint: z.ZodOptional<z.ZodString>;
+            taskId: z.ZodOptional<z.ZodString>;
+            reviewer: z.ZodOptional<z.ZodString>;
+            severity: z.ZodOptional<z.ZodEnum<{
+                critical: "critical";
+                suggestion: "suggestion";
+                warning: "warning";
+            }>>;
+            file: z.ZodString;
+            line: z.ZodOptional<z.ZodNumber>;
+            title: z.ZodString;
+            atMs: z.ZodOptional<z.ZodNumber>;
+            fate: z.ZodEnum<{
+                dropped: "dropped";
+                filtered: "filtered";
+                kept: "kept";
+                merged: "merged";
+                outside_review: "outside_review";
+                refuted: "refuted";
+            }>;
+            reason: z.ZodOptional<z.ZodString>;
+            mergedInto: z.ZodOptional<z.ZodString>;
+            recalibrated: z.ZodOptional<z.ZodObject<{
+                from: z.ZodEnum<{
+                    critical: "critical";
+                    suggestion: "suggestion";
+                    warning: "warning";
+                }>;
+                to: z.ZodEnum<{
+                    critical: "critical";
+                    suggestion: "suggestion";
+                    warning: "warning";
+                }>;
+                reason: z.ZodString;
+            }, z.core.$strip>>;
+        }, z.core.$strip>>;
+        redacted: z.ZodOptional<z.ZodLiteral<true>>;
+        truncated: z.ZodOptional<z.ZodLiteral<true>>;
+    }, z.core.$strip>>>;
+    provenance: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        rules: z.ZodRecord<z.ZodString, z.ZodString>;
+    }, z.core.$strip>>>;
 }, z.core.$strip>;
 
 // @public
@@ -924,6 +2287,9 @@ export const riskTierSchema: z.ZodEnum<{
     lite: "lite";
     trivial: "trivial";
 }>;
+
+// @public
+export const RULES_MARKDOWN_PATH = ".ocra/rules.md";
 
 // @public (undocumented)
 export type Runtime = z.infer<typeof runtimeSchema>;
@@ -987,9 +2353,308 @@ export const sharedFindingSchema: z.ZodObject<{
     body: z.ZodString;
     suggestion: z.ZodCatch<z.ZodNullable<z.ZodString>>;
     code: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+    fix: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        startLine: z.ZodNumber;
+        endLine: z.ZodNumber;
+        replacement: z.ZodString;
+    }, z.core.$strip>>>;
+    evidence: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
+    rule: z.ZodCatch<z.ZodOptional<z.ZodObject<{
+        kind: z.ZodEnum<{
+            learning: "learning";
+            rule: "rule";
+        }>;
+        id: z.ZodString;
+    }, z.core.$strip>>>;
+    lowConfidence: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
     redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
     truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
 }, z.core.$strip>;
+
+// @public (undocumented)
+export type SharedFix = z.input<typeof sharedFixSchema>;
+
+// @public
+export const sharedFixSchema: z.ZodObject<{
+    startLine: z.ZodNumber;
+    endLine: z.ZodNumber;
+    replacement: z.ZodString;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type SharedLinkedTask = z.input<typeof sharedLinkedTaskSchema>;
+
+// @public
+export const sharedLinkedTaskSchema: z.ZodObject<{
+    tracker: z.ZodEnum<{
+        github: "github";
+        gitlab: "gitlab";
+        jira: "jira";
+        tapd: "tapd";
+    }>;
+    key: z.ZodString;
+    url: z.ZodCatch<z.ZodOptional<z.ZodURL>>;
+    state: z.ZodCatch<z.ZodNullable<z.ZodEnum<{
+        closed: "closed";
+        open: "open";
+    }>>>;
+    title: z.ZodCatch<z.ZodOptional<z.ZodString>>;
+    labels: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type SharedMergeCheck = z.input<typeof sharedMergeCheckSchema>;
+
+// @public
+export const sharedMergeCheckSchema: z.ZodObject<{
+    id: z.ZodString;
+    outcome: z.ZodEnum<{
+        failed: "failed";
+        inconclusive: "inconclusive";
+        passed: "passed";
+    }>;
+    reason: z.ZodCatch<z.ZodOptional<z.ZodString>>;
+    redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+    truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type SharedRepo = z.input<typeof sharedRepoSchema>;
+
+// @public
+export const sharedRepoSchema: z.ZodObject<{
+    name: z.ZodString;
+    url: z.ZodCatch<z.ZodOptional<z.ZodString>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type SharedTestEvidence = z.output<typeof sharedTestEvidenceSchema>;
+
+// @public (undocumented)
+export const sharedTestEvidenceSchema: z.ZodObject<{
+    version: z.ZodLiteral<1>;
+    firstPass: z.ZodOptional<z.ZodObject<{
+        index: z.ZodNumber;
+        confirmations: z.ZodNumber;
+        from: z.ZodNumber;
+        tasks: z.ZodNumber;
+        slots: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
+    baseSha: z.ZodString;
+    historyDepth: z.ZodNumber;
+    suggestions: z.ZodArray<z.ZodObject<{
+        path: z.ZodString;
+        via: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        history: z.ZodOptional<z.ZodObject<{
+            source: z.ZodString;
+            commits: z.ZodNumber;
+            lastSharedAgo: z.ZodNumber;
+        }, z.core.$strict>>;
+        rule: z.ZodOptional<z.ZodObject<{
+            source: z.ZodString;
+            kind: z.ZodLiteral<"line_limit">;
+            lines: z.ZodNumber;
+            limit: z.ZodNumber;
+        }, z.core.$strict>>;
+    }, z.core.$strict>>;
+}, z.core.$strict>;
+
+// @public (undocumented)
+export type SharedTrace = z.input<typeof sharedTraceSchema>;
+
+// @public (undocumented)
+export const sharedTraceSchema: z.ZodObject<{
+    startedAt: z.ZodISODateTime;
+    ms: z.ZodNumber;
+    stages: z.ZodArray<z.ZodObject<{
+        stage: z.ZodEnum<{
+            bundle: "bundle";
+            filter: "filter";
+            fix: "fix";
+            judge: "judge";
+            plan: "plan";
+            review: "review";
+            select: "select";
+            verify: "verify";
+        }>;
+        startMs: z.ZodNumber;
+        ms: z.ZodNumber;
+    }, z.core.$strip>>;
+    tasks: z.ZodArray<z.ZodObject<{
+        id: z.ZodString;
+        reviewer: z.ZodString;
+        bundle: z.ZodString;
+        files: z.ZodArray<z.ZodString>;
+        status: z.ZodEnum<{
+            cancelled: "cancelled";
+            completed: "completed";
+            failed: "failed";
+            timed_out: "timed_out";
+        }>;
+        startMs: z.ZodOptional<z.ZodNumber>;
+        ms: z.ZodOptional<z.ZodNumber>;
+        reused: z.ZodOptional<z.ZodLiteral<true>>;
+        usage: z.ZodObject<{
+            inputTokens: z.ZodNumber;
+            cachedTokens: z.ZodNumber;
+            outputTokens: z.ZodNumber;
+            reasoningTokens: z.ZodNumber;
+            costUsd: z.ZodNumber;
+        }, z.core.$strip>;
+        attempts: z.ZodArray<z.ZodObject<{
+            model: z.ZodString;
+            startMs: z.ZodNumber;
+            ms: z.ZodNumber;
+            steps: z.ZodNumber;
+            tools: z.ZodRecord<z.ZodString, z.ZodNumber>;
+            ending: z.ZodEnum<{
+                context_window: "context_window";
+                done: "done";
+                error: "error";
+                step_cap: "step_cap";
+                stopped_early: "stopped_early";
+            }>;
+            read: z.ZodArray<z.ZodString>;
+            searches: z.ZodNumber;
+            usage: z.ZodObject<{
+                inputTokens: z.ZodNumber;
+                cachedTokens: z.ZodNumber;
+                outputTokens: z.ZodNumber;
+                reasoningTokens: z.ZodNumber;
+                costUsd: z.ZodNumber;
+            }, z.core.$strip>;
+        }, z.core.$strip>>;
+    }, z.core.$strip>>;
+    calls: z.ZodArray<z.ZodObject<{
+        agent: z.ZodString;
+        stage: z.ZodOptional<z.ZodEnum<{
+            bundle: "bundle";
+            filter: "filter";
+            fix: "fix";
+            judge: "judge";
+            plan: "plan";
+            review: "review";
+            select: "select";
+            verify: "verify";
+        }>>;
+        model: z.ZodOptional<z.ZodString>;
+        startMs: z.ZodNumber;
+        ms: z.ZodNumber;
+        usage: z.ZodObject<{
+            inputTokens: z.ZodNumber;
+            cachedTokens: z.ZodNumber;
+            outputTokens: z.ZodNumber;
+            reasoningTokens: z.ZodNumber;
+            costUsd: z.ZodNumber;
+        }, z.core.$strip>;
+        failed: z.ZodOptional<z.ZodLiteral<true>>;
+    }, z.core.$strip>>;
+    findings: z.ZodArray<z.ZodObject<{
+        fingerprint: z.ZodOptional<z.ZodString>;
+        taskId: z.ZodOptional<z.ZodString>;
+        reviewer: z.ZodOptional<z.ZodString>;
+        severity: z.ZodOptional<z.ZodEnum<{
+            critical: "critical";
+            suggestion: "suggestion";
+            warning: "warning";
+        }>>;
+        file: z.ZodString;
+        line: z.ZodOptional<z.ZodNumber>;
+        title: z.ZodString;
+        atMs: z.ZodOptional<z.ZodNumber>;
+        fate: z.ZodEnum<{
+            dropped: "dropped";
+            filtered: "filtered";
+            kept: "kept";
+            merged: "merged";
+            outside_review: "outside_review";
+            refuted: "refuted";
+        }>;
+        reason: z.ZodOptional<z.ZodString>;
+        mergedInto: z.ZodOptional<z.ZodString>;
+        recalibrated: z.ZodOptional<z.ZodObject<{
+            from: z.ZodEnum<{
+                critical: "critical";
+                suggestion: "suggestion";
+                warning: "warning";
+            }>;
+            to: z.ZodEnum<{
+                critical: "critical";
+                suggestion: "suggestion";
+                warning: "warning";
+            }>;
+            reason: z.ZodString;
+        }, z.core.$strip>>;
+    }, z.core.$strip>>;
+    redacted: z.ZodOptional<z.ZodLiteral<true>>;
+    truncated: z.ZodOptional<z.ZodLiteral<true>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export type SharedWalkthrough = z.input<typeof sharedWalkthroughSchema>;
+
+// @public
+export const sharedWalkthroughSchema: z.ZodObject<{
+    overview: z.ZodString;
+    groups: z.ZodArray<z.ZodObject<{
+        title: z.ZodString;
+        files: z.ZodArray<z.ZodString>;
+        note: z.ZodString;
+    }, z.core.$strip>>;
+    diagram: z.ZodCatch<z.ZodNullable<z.ZodString>>;
+    redacted: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+    truncated: z.ZodCatch<z.ZodOptional<z.ZodLiteral<true>>>;
+}, z.core.$strip>;
+
+// @public
+export function splitLearning(text: string): {
+    frontmatter: string;
+    body: string;
+} | undefined;
+
+// @public (undocumented)
+export type Stage = z.infer<typeof stageSchema>;
+
+// @public (undocumented)
+export const STAGES: readonly ["select", "bundle", "plan", "review", "filter", "verify", "judge", "fix"];
+
+// @public (undocumented)
+export const stageSchema: z.ZodEnum<{
+    bundle: "bundle";
+    filter: "filter";
+    fix: "fix";
+    judge: "judge";
+    plan: "plan";
+    review: "review";
+    select: "select";
+    verify: "verify";
+}>;
+
+// @public (undocumented)
+export function structuralSource(item: z.output<typeof suggestion> | undefined): string | undefined;
+
+// @public (undocumented)
+const suggestion: z.ZodObject<{
+    path: z.ZodString;
+    via: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    history: z.ZodOptional<z.ZodObject<{
+        source: z.ZodString;
+        commits: z.ZodNumber;
+        lastSharedAgo: z.ZodNumber;
+    }, z.core.$strict>>;
+    rule: z.ZodOptional<z.ZodObject<{
+        source: z.ZodString;
+        kind: z.ZodLiteral<"line_limit">;
+        lines: z.ZodNumber;
+        limit: z.ZodNumber;
+    }, z.core.$strict>>;
+}, z.core.$strict>;
+
+// @public (undocumented)
+export const TASK_STATUSES: readonly ["completed", "failed", "timed_out", "cancelled"];
+
+// @public (undocumented)
+export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 // @public (undocumented)
 export type TokenAnswer = z.infer<typeof tokenAnswerSchema>;
@@ -1002,6 +2667,37 @@ export const tokenAnswerSchema: z.ZodObject<{
     error: z.ZodOptional<z.ZodString>;
     interval: z.ZodOptional<z.ZodNumber>;
 }, z.core.$strip>;
+
+// @public (undocumented)
+export type TrackersConfig = z.output<typeof trackersSchema>;
+
+// @public (undocumented)
+const trackersSchema: z.ZodObject<{
+    jira: z.ZodOptional<z.ZodObject<{
+        projects: z.ZodArray<z.ZodString>;
+        server: z.ZodObject<{
+            url: z.ZodURL;
+            tokenEnv: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>;
+        tool: z.ZodString;
+        keyArgument: z.ZodString;
+        arguments: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+    }, z.core.$strict>>;
+    tapd: z.ZodOptional<z.ZodObject<{
+        workspace: z.ZodString;
+        server: z.ZodObject<{
+            url: z.ZodURL;
+            tokenEnv: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>;
+        tools: z.ZodObject<{
+            story: z.ZodOptional<z.ZodString>;
+            bug: z.ZodOptional<z.ZodString>;
+            task: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>;
+        keyArgument: z.ZodString;
+        arguments: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+    }, z.core.$strict>>;
+}, z.core.$strict>;
 
 // @public (undocumented)
 export type UploadAnswer = z.input<typeof uploadAnswerSchema>;
@@ -1017,6 +2713,15 @@ export const uploadAnswerSchema: z.ZodObject<{
         reviewers: z.ZodOptional<z.ZodCatch<z.ZodNumber>>;
     }, z.core.$strip>>>;
     findingsSkipped: z.ZodCatch<z.ZodOptional<z.ZodLiteral<"account_limit">>>;
+}, z.core.$strip>;
+
+// @public (undocumented)
+export const usageSchema: z.ZodObject<{
+    inputTokens: z.ZodNumber;
+    cachedTokens: z.ZodNumber;
+    outputTokens: z.ZodNumber;
+    reasoningTokens: z.ZodNumber;
+    costUsd: z.ZodNumber;
 }, z.core.$strip>;
 
 // @public (undocumented)

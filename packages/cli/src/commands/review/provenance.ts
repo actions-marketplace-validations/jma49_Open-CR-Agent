@@ -21,12 +21,27 @@ export function requestedSampling(config: CliConfig, args: ReviewArgs): Sampling
 // unset it adds nothing, so configurations that set none keep their hash.
 // The ocra Cloud account settings (ADR-0027) add their version and rules
 // only when they were layered in, so a signed-out run keeps its hash.
+// `learnings` sets up `ocra learn` and `cloud` what is uploaded, not how
+// anything is reviewed. Trackers and analyzers, like effort, add nothing
+// when none is set.
 export function configHash(
   config: CliConfig,
   args: ReviewArgs,
   accountSettings?: { version: string | null },
 ): string {
-  const { sampling: _, providers, extends: shared, effort, roles, rules, ...rest } = config;
+  const {
+    sampling: _,
+    learnings: _learn,
+    cloud: _cloud,
+    providers,
+    extends: shared,
+    effort,
+    roles,
+    rules,
+    trackers,
+    analyzers,
+    ...rest
+  } = config;
   const bare = (account: boolean) =>
     rules
       .filter((rule) => (rule.source === "account") === account)
@@ -39,6 +54,8 @@ export function configHash(
       : {}),
     ...(Object.keys(effort).length > 0 ? { effort } : {}),
     ...(Object.keys(roles).length > 0 ? { roles } : {}),
+    ...(Object.keys(trackers).length > 0 ? { trackers: trackersWithoutCredentials(trackers) } : {}),
+    ...(Object.keys(analyzers).length > 0 ? { analyzers } : {}),
     ...(shared === undefined ? {} : { extends: withoutCredentials(shared) }),
     providers: Object.fromEntries(
       Object.entries(providers).map(([id, p]) => [
@@ -46,8 +63,24 @@ export function configHash(
         { ...p, baseUrl: withoutCredentials(p.baseUrl) },
       ]),
     ),
-    flags: { reviewers: args.reviewers, ultra: args.ultra, maxCostUsd: args.maxCostUsd },
+    flags: {
+      reviewers: args.reviewers,
+      ultra: args.ultra,
+      maxCostUsd: args.maxCostUsd,
+      noLinkedTasks: args.noLinkedTasks,
+      without: args.without,
+      guidelineScope: args.guidelineScope,
+    },
   });
+}
+
+function trackersWithoutCredentials(trackers: CliConfig["trackers"]): CliConfig["trackers"] {
+  const { jira, tapd } = trackers;
+  const clean = <T extends { server: { url: string } }>(t: T): T => ({
+    ...t,
+    server: { ...t.server, url: withoutCredentials(t.server.url) },
+  });
+  return { ...(jira ? { jira: clean(jira) } : {}), ...(tapd ? { tapd: clean(tapd) } : {}) };
 }
 
 function withoutCredentials(value: string): string {

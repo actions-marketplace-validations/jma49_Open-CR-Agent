@@ -4,14 +4,22 @@
 
 ```ts
 
+import type { ChangeChecks } from '@open-cr-agent/core';
+import type { ChangeCommit } from '@open-cr-agent/core';
+import type { ChangeConflicts } from '@open-cr-agent/core';
 import type { ChangeRequest } from '@open-cr-agent/core';
 import type { CodeMatch } from '@open-cr-agent/core';
+import type { CommitResult } from '@open-cr-agent/core';
 import type { FileDiff } from '@open-cr-agent/core';
 import type { Finding } from '@open-cr-agent/core';
 import type { LineRange } from '@open-cr-agent/core';
+import type { LinkedTask } from '@open-cr-agent/core';
+import type { Mention } from '@open-cr-agent/core';
+import type { MentionRef } from '@open-cr-agent/core';
 import type { PluginRegistry } from '@open-cr-agent/core';
 import type { PriorReview } from '@open-cr-agent/core';
 import type { ReviewReport } from '@open-cr-agent/core';
+import type { RoundNote } from '@open-cr-agent/core';
 import type { VcsAdapter } from '@open-cr-agent/core';
 import { z } from 'zod';
 
@@ -42,7 +50,7 @@ export const changeRequestSchema: z.ZodObject<{
 }, z.core.$strip>;
 
 // @public (undocumented)
-export type CodeSource = Pick<VcsAdapter, "getDiff" | "readFile" | "searchCode">;
+export type CodeSource = Pick<VcsAdapter, "getDiff" | "readFile" | "searchCode" | "listFiles">;
 
 // @public (undocumented)
 export const codeSourceSchema: z.ZodCustom<CodeSource, CodeSource>;
@@ -52,6 +60,25 @@ export const commitIdSchema: z.ZodString;
 
 // @public (undocumented)
 export const fetchSchema: z.ZodCustom<typeof fetch, typeof fetch>;
+
+// @public (undocumented)
+export interface FileProposal {
+    // (undocumented)
+    autoMerge: boolean;
+    // (undocumented)
+    body: string;
+    // (undocumented)
+    branch: string;
+    // (undocumented)
+    commitMessage: string;
+    // (undocumented)
+    files: readonly {
+        path: string;
+        content: string;
+    }[];
+    // (undocumented)
+    title: string;
+}
 
 // @public (undocumented)
 export const githubSuggestion: SuggestionFence;
@@ -88,10 +115,39 @@ export interface LocalCode {
     code: CodeSource;
     // (undocumented)
     history: History;
+    // (undocumented)
+    merge?: MergeSource;
 }
 
 // @public (undocumented)
 export const MAX_ATTEMPTS = 3;
+
+// @public (undocumented)
+export interface MergeSource {
+    // (undocumented)
+    conflicts(ours: string, theirs: string): Promise<Pick<ChangeConflicts, "files" | "other"> | undefined>;
+    // (undocumented)
+    push(merge: {
+        ours: string;
+        theirs: string;
+        message: string;
+        files: readonly {
+            path: string;
+            content: string;
+        }[];
+        branch: string;
+        author: {
+            name: string;
+            email: string;
+        };
+    }): Promise<CommitResult>;
+}
+
+// @public (undocumented)
+export const mergeSourceSchema: z.ZodCustom<MergeSource, MergeSource>;
+
+// @public (undocumented)
+export function pickStacked(found: readonly StackedChangeRequest[]): StackedChangeRequest | undefined;
 
 // @public (undocumented)
 export interface PlatformChangeRequest {
@@ -100,6 +156,8 @@ export interface PlatformChangeRequest {
     // (undocumented)
     baseSha: string;
     // (undocumented)
+    branch?: string;
+    // (undocumented)
     description: string;
     // (undocumented)
     headSha: string;
@@ -107,6 +165,16 @@ export interface PlatformChangeRequest {
     id: string;
     // (undocumented)
     title: string;
+}
+
+// @public (undocumented)
+export interface PlatformCheck {
+    // (undocumented)
+    log(): Promise<string>;
+    // (undocumented)
+    name: string;
+    // (undocumented)
+    state: "passed" | "failed" | "pending";
 }
 
 // @public (undocumented)
@@ -120,8 +188,39 @@ export interface PlatformComment {
 }
 
 // @public (undocumented)
+export interface PlatformDiscussion {
+    // (undocumented)
+    comment: PlatformComment & {
+        editor?: string;
+    };
+    // (undocumented)
+    earlier: {
+        author: string;
+        body: string;
+    }[];
+    // (undocumented)
+    later: {
+        author: string;
+        body: string;
+    }[];
+    // (undocumented)
+    on?: {
+        path: string;
+        line?: number;
+    };
+    // (undocumented)
+    replyTo?: string;
+}
+
+// @public (undocumented)
 export class PlatformReview implements VcsAdapter {
     constructor(options: PlatformReviewOptions);
+    // (undocumented)
+    checks(headSha: string): Promise<ChangeChecks>;
+    // (undocumented)
+    commit(commit: ChangeCommit): Promise<CommitResult>;
+    // (undocumented)
+    conflicts(headSha: string): Promise<ChangeConflicts | undefined>;
     // (undocumented)
     getChangeRequest(): Promise<ChangeRequest>;
     // (undocumented)
@@ -129,7 +228,15 @@ export class PlatformReview implements VcsAdapter {
     // (undocumented)
     getPriorReview(): Promise<PriorReview | undefined>;
     // (undocumented)
+    linkedTasks(): Promise<LinkedTask[]>;
+    // (undocumented)
+    listFiles(dir: string): Promise<string[]>;
+    // (undocumented)
+    mention(ref: MentionRef): Promise<Mention>;
+    // (undocumented)
     readonly name: string;
+    // (undocumented)
+    note(round: RoundNote): Promise<void>;
     // (undocumented)
     publish(report: ReviewReport): Promise<{
         warnings: string[];
@@ -146,6 +253,8 @@ export interface PlatformReviewOptions {
     code: CodeSource;
     // (undocumented)
     history?: History;
+    // (undocumented)
+    merge?: MergeSource;
     // (undocumented)
     name: string;
     // (undocumented)
@@ -193,6 +302,32 @@ export interface PlatformThread {
 }
 
 // @public (undocumented)
+export interface ProposedChange {
+    // (undocumented)
+    merge: "enabled" | "merged" | "off" | "unavailable";
+    // (undocumented)
+    warnings: string[];
+    // (undocumented)
+    webUrl: string;
+}
+
+// @public (undocumented)
+export interface ProposeOptions {
+    // (undocumented)
+    env: Readonly<Record<string, string | undefined>>;
+    // (undocumented)
+    fetch?: typeof fetch;
+    // (undocumented)
+    origin(): Promise<string | undefined>;
+    // (undocumented)
+    repository?: ChangeRequestRef["repository"];
+    // (undocumented)
+    signal?: AbortSignal;
+    // (undocumented)
+    sleep?: (ms: number) => Promise<void>;
+}
+
+// @public (undocumented)
 export interface PublishedFindings {
     // (undocumented)
     finish?: () => Promise<string[]>;
@@ -236,17 +371,41 @@ export function retryDecision(method: string, idempotent: boolean, outcome: {
 // @public (undocumented)
 export interface ReviewPlatform {
     // (undocumented)
+    baseHead(): Promise<string>;
+    // (undocumented)
     bot(): Promise<Bot>;
     // (undocumented)
     canWrite(login: string): Promise<boolean>;
     // (undocumented)
     changeRequest(): Promise<PlatformChangeRequest>;
     // (undocumented)
+    checks(sha: string): Promise<PlatformCheck[]>;
+    // (undocumented)
     comments(): Promise<PlatformComment[]>;
+    // (undocumented)
+    commit(commit: ChangeCommit): Promise<CommitResult>;
+    // (undocumented)
+    discussion(ref: MentionRef): Promise<PlatformDiscussion | undefined>;
     // (undocumented)
     editor(comment: PlatformComment): Promise<string | undefined>;
     // (undocumented)
+    failingOnBase(): Promise<string[]>;
+    // (undocumented)
+    linkedTasks(): Promise<LinkedTask[]>;
+    // (undocumented)
     publishFindings(report: ReviewReport, fresh: readonly InlineFinding[]): Promise<PublishedFindings>;
+    // (undocumented)
+    pushTarget(): Promise<{
+        branch: string;
+        author: {
+            name: string;
+            email: string;
+        };
+    } | {
+        refused: string;
+    }>;
+    // (undocumented)
+    reply(discussion: PlatformDiscussion, body: string): Promise<void>;
     // (undocumented)
     resolveThread(id: string): Promise<void>;
     // (undocumented)
@@ -261,6 +420,45 @@ export interface ReviewPlatform {
 
 // @public (undocumented)
 export const signalSchema: z.ZodInstanceOf<AbortSignal>;
+
+// @public (undocumented)
+export interface StackedChangeRequest {
+    // (undocumented)
+    base: string;
+    // (undocumented)
+    body: string;
+    // (undocumented)
+    head: string;
+    // (undocumented)
+    headSha?: string;
+    // (undocumented)
+    number: number;
+    // (undocumented)
+    state: "open" | "merged" | "closed";
+    // (undocumented)
+    title: string;
+    // (undocumented)
+    webUrl: string;
+}
+
+// @public (undocumented)
+export interface StackHost {
+    // (undocumented)
+    find(head: string): Promise<StackedChangeRequest | undefined>;
+    // (undocumented)
+    open(request: {
+        head: string;
+        base: string;
+        title: string;
+        body: string;
+        draft: boolean;
+    }): Promise<StackedChangeRequest>;
+    // (undocumented)
+    update(number: number, change: {
+        base?: string;
+        body?: string;
+    }): Promise<void>;
+}
 
 // @public (undocumented)
 export type SuggestionFence = (range: LineRange) => string | undefined;

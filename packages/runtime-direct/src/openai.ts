@@ -1,15 +1,30 @@
-import { setTimeout } from "node:timers/promises";
 import {
   type Effort,
-  errorMessage,
+  fetchFailure,
   type ModelPrice,
+  parseJson,
   parseQuotaError,
-  type QuotaError,
+  parseTextToolCalls,
   type ToolDefinition,
+  textToolInstructions,
+  textToolResults,
   type Usage,
   withoutSecrets,
 } from "@open-cr-agent/core";
 import { z } from "zod";
+import {
+  type Answer,
+  type CallError,
+  type CallSettings,
+  type Endpoint,
+  excerpt,
+  onceMore,
+  pricedUsage,
+  retryableStatus,
+  type ToolRequest,
+  transientStatus,
+  type Wire,
+} from "./wire.js";
 
 // The subset of the OpenAI chat completions protocol the loop needs: one
 // choice, its text and tool calls, and the token counts. Anything else an
@@ -47,25 +62,19 @@ const errorBodySchema = z.object({
   error: z.object({ message: z.string(), code: z.number().optional() }),
 });
 
-export type ToolCall = z.output<typeof toolCallSchema>;
+type ToolCall = z.output<typeof toolCallSchema>;
 
-export type ChatMessage =
+type ChatMessage =
   | { role: "system" | "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
 
-export interface ToolSpec {
+interface ToolSpec {
   type: "function";
   function: { name: string; description: string; parameters: Record<string, unknown> };
 }
 
-export interface Endpoint {
-  baseUrl: string;
-  apiKey?: string;
-  fetch?: typeof fetch;
-}
-
-export interface ChatRequest {
+interface ChatRequest {
   model: string;
   messages: readonly ChatMessage[];
   tools?: readonly ToolSpec[];
@@ -76,42 +85,104 @@ export interface ChatRequest {
   reasoning?: { effort: Effort };
 }
 
-// What a request sends besides the conversation.
-export type CallParams = Pick<
-  ChatRequest,
-  "temperature" | "seed" | "reasoning_effort" | "reasoning"
->;
+export type EffortStyle = "openai" | "openrouter";
 
-interface ChatError {
-  message: string;
-  retryable: boolean;
-  quota?: QuotaError;
-  // A failure the next request may not repeat: a dropped connection, a 5xx,
-  // an answer that is not a completion.
-  transient?: boolean;
-  // A 400 that names the effort parameter: the endpoint or model does not
-  // take it.
-  effortRefused?: boolean;
-}
-
-// effortDropped: the endpoint refused the effort parameter, and the answer
-// is that of the same request sent again without it.
-export type ChatResponse = (
+type ChatResponse = (
   | { ok: true; content: string; toolCalls: ToolCall[]; usage: Usage }
-  | { ok: false; error: ChatError }
+  | { ok: false; error: CallError }
 ) & { effortDropped?: true };
 
-const AUTH_STATUS = new Set([401, 403]);
 // How an endpoint names the effort parameters in a 400 that refuses them.
 const EFFORT_PARAMETER = /\breasoning(?:_effort)?\b/i;
-// How much of an error body an error message keeps: enough to diagnose, not
-// a page of HTML.
-const BODY_EXCERPT = 300;
-// A transient failure is sent once more after this pause; a second failure
-// goes to the failback, which decides what it means for the model.
-const TRANSIENT_RETRY_MS = 1_000;
+// How one names the tools in a refusal of them: vLLM's "auto" tool choice
+// requires --enable-auto-tool-choice, Ollama's "does not support tools", a
+// gateway's "function calling is not supported".
+const TOOLS_PARAMETER = /\btools?\b|function[_ -]?call/i;
+const REFUSED_PARAMETER = new Set([400, 422]);
 
-export function toolSpec(tool: ToolDefinition): ToolSpec {
+// A conversation in OpenAI's chat completions protocol, with the effort sent
+// the way the provider declares.
+export function openaiWire(style: EffortStyle = "openai"): Wire {
+  return ({ endpoint, model, price, system, textTools }) => {
+    const messages: ChatMessage[] = [{ role: "system", content: system }];
+    // The model calls tools as text (ADR-0070): declared so, or from the
+    // request on whose tools the endpoint refused.
+    let textual = textTools ?? false;
+    const request = (tools: readonly ToolDefinition[], settings: CallSettings): ChatRequest => {
+      const base = { model, ...params(settings, style) };
+      if (tools.length === 0) return { ...base, messages };
+      if (!textual) return { ...base, messages, tools: tools.map(toolSpec) };
+      const instructed = `${system}\n\n${textToolInstructions(tools)}`;
+      return { ...base, messages: [{ role: "system", content: instructed }, ...messages.slice(1)] };
+    };
+    return {
+      say: (text) => {
+        messages.push({ role: "user", content: text });
+      },
+      ask: async (tools, settings, signal): Promise<Answer> => {
+        let response = await chat(endpoint, request(tools, settings), price, signal);
+        let dropped: Pick<Answer, "effortDropped" | "toolsDropped"> = droppedBy(response);
+        // Before any call was made: a refusal later is about the conversation.
+        const refused = !response.ok && response.error.toolsRefused && !textual;
+        if (refused && !messages.some((message) => message.role === "tool")) {
+          textual = true;
+          response = await chat(endpoint, request(tools, settings), price, signal);
+          dropped = { ...dropped, ...droppedBy(response), toolsDropped: true };
+        }
+        if (!response.ok) return { ok: false, error: response.error, ...dropped };
+        const { content, toolCalls, usage } = response;
+        if (textual && tools.length > 0) {
+          const { text, calls } = parseTextToolCalls(content);
+          messages.push({ role: "assistant", content: content || null });
+          const requests = calls.map((call, i) => ({
+            id: `text_${messages.length}_${i}`,
+            ...call,
+          }));
+          return { ok: true, text, calls: requests, usage, ...dropped };
+        }
+        messages.push({
+          role: "assistant",
+          content: content || null,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        });
+        return { ok: true, text: content, calls: toolCalls.map(toolRequest), usage, ...dropped };
+      },
+      answer: (outputs) => {
+        if (textual) {
+          const results = outputs.map(({ call, output }) => ({ name: call.name, output }));
+          messages.push({ role: "user", content: textToolResults(results) });
+          return;
+        }
+        for (const { call, output } of outputs) {
+          messages.push({ role: "tool", tool_call_id: call.id, content: output });
+        }
+      },
+    };
+  };
+}
+
+const droppedBy = (response: ChatResponse) =>
+  response.effortDropped ? { effortDropped: true as const } : {};
+
+function params(
+  { effort, ...sampling }: CallSettings,
+  style: EffortStyle,
+): Pick<ChatRequest, "temperature" | "seed" | "reasoning_effort" | "reasoning"> {
+  if (effort === undefined) return sampling;
+  return {
+    ...sampling,
+    ...(style === "openrouter" ? { reasoning: { effort } } : { reasoning_effort: effort }),
+  };
+}
+
+function toolRequest(call: ToolCall): ToolRequest {
+  const { id } = call;
+  const { name } = call.function;
+  const input = parseJson(call.function.arguments || "{}");
+  return input === undefined ? { id, name, input, malformed: true } : { id, name, input };
+}
+
+function toolSpec(tool: ToolDefinition): ToolSpec {
   const { $schema: _, ...parameters } = z.toJSONSchema(tool.inputSchema) as Record<string, unknown>;
   return {
     type: "function",
@@ -122,44 +193,28 @@ export function toolSpec(tool: ToolDefinition): ToolSpec {
 // One request to the endpoint. A refused effort parameter is not the model's
 // failure: the request goes once more without it, so the review still runs
 // and the failback chain does not move.
-export async function chat(
+async function chat(
   endpoint: Endpoint,
   request: ChatRequest,
   price: ModelPrice,
   signal: AbortSignal,
 ): Promise<ChatResponse> {
-  const first = await sendRetrying(endpoint, request, price, signal);
+  const sent = (body: ChatRequest) => onceMore(() => send(endpoint, body, price, signal), signal);
+  const first = await sent(request);
   if (first.ok || !first.error.effortRefused || !hasEffort(request)) return first;
-  return {
-    ...(await sendRetrying(endpoint, withoutEffort(request), price, signal)),
-    effortDropped: true,
-  };
+  return { ...(await sent(withoutEffort(request))), effortDropped: true };
 }
 
-function hasEffort(params: CallParams): boolean {
-  return params.reasoning_effort !== undefined || params.reasoning !== undefined;
+function hasEffort(request: ChatRequest): boolean {
+  return request.reasoning_effort !== undefined || request.reasoning !== undefined;
 }
 
-export function withoutEffort<T extends CallParams>(params: T): T {
-  const { reasoning_effort: _effort, reasoning: _reasoning, ...rest } = params;
-  return rest as T;
+function withoutEffort(request: ChatRequest): ChatRequest {
+  const { reasoning_effort: _effort, reasoning: _reasoning, ...rest } = request;
+  return rest;
 }
 
-// Sent a second time when the first failed in a way a moment may cure. Only
-// the key named for this provider goes out, and only to its base URL.
-async function sendRetrying(
-  endpoint: Endpoint,
-  request: ChatRequest,
-  price: ModelPrice,
-  signal: AbortSignal,
-): Promise<ChatResponse> {
-  const first = await send(endpoint, request, price, signal);
-  if (first.ok || !first.error.transient) return first;
-  await setTimeout(TRANSIENT_RETRY_MS, undefined, { signal }).catch(() => undefined);
-  if (signal.aborted) return first;
-  return send(endpoint, request, price, signal);
-}
-
+// Only the key named for this provider goes out, and only to its base URL.
 async function send(
   endpoint: Endpoint,
   request: ChatRequest,
@@ -185,7 +240,7 @@ async function send(
     return {
       ok: false,
       error: {
-        message: errorMessage(error),
+        message: withoutSecrets(fetchFailure(error), secrets),
         retryable: true,
         transient: true,
       },
@@ -193,10 +248,8 @@ async function send(
   }
   const body = await response.text().catch(() => "");
   if (!response.ok) return { ok: false, error: failure(response, body, secrets) };
-  let json: unknown;
-  try {
-    json = JSON.parse(body);
-  } catch {
+  const json = parseJson(body);
+  if (json === undefined) {
     return { ok: false, error: malformed("did not answer with JSON", body, secrets) };
   }
   const reported = errorBodySchema.safeParse(json);
@@ -223,7 +276,7 @@ function failure(
   body: string,
   secrets: readonly string[],
   reportedCode?: number,
-): ChatError {
+): CallError {
   const inBody = response.ok;
   const status = inBody
     ? reportedCode && reportedCode >= 400
@@ -240,14 +293,15 @@ function failure(
   }
   return {
     message,
-    retryable: !AUTH_STATUS.has(status),
+    retryable: retryableStatus(status),
     ...(status === 400 && EFFORT_PARAMETER.test(body) ? { effortRefused: true } : {}),
+    ...(REFUSED_PARAMETER.has(status) && TOOLS_PARAMETER.test(body) ? { toolsRefused: true } : {}),
     ...(quota ? { quota } : {}),
-    ...(!quota && (status >= 500 || status === 408) ? { transient: true } : {}),
+    ...(!quota && transientStatus(status) ? { transient: true } : {}),
   };
 }
 
-function malformed(what: string, body: string, secrets: readonly string[]): ChatError {
+function malformed(what: string, body: string, secrets: readonly string[]): CallError {
   return {
     message: `the endpoint ${what}: ${excerpt(withoutSecrets(body, secrets))}`,
     retryable: true,
@@ -255,29 +309,17 @@ function malformed(what: string, body: string, secrets: readonly string[]): Chat
   };
 }
 
-// Cached tokens are counted inside the prompt tokens, as OpenAI does; they
-// are priced at the cached rate when the provider declares one.
+// Cached tokens are counted inside the prompt tokens, as OpenAI does.
 function usageOf(usage: z.infer<typeof completionSchema>["usage"], price: ModelPrice): Usage {
   const prompt = usage?.prompt_tokens ?? 0;
   const cached = Math.min(prompt, usage?.prompt_tokens_details?.cached_tokens ?? 0);
-  const input = prompt - cached;
-  const output = usage?.completion_tokens ?? 0;
-  const reasoning = usage?.completion_tokens_details?.reasoning_tokens ?? 0;
-  const perToken = (perMillion: number) => perMillion / 1_000_000;
-  return {
-    inputTokens: input,
-    outputTokens: output,
-    reasoningTokens: reasoning,
-    cachedTokens: cached,
-    costUsd:
-      input * perToken(price.input) +
-      cached * perToken(price.cachedInput ?? price.input) +
-      output * perToken(price.output),
-  };
-}
-
-function excerpt(body: string): string {
-  const text = body.replace(/\s+/g, " ").trim();
-  if (text.length === 0) return "(empty body)";
-  return text.length > BODY_EXCERPT ? `${text.slice(0, BODY_EXCERPT)}…` : text;
+  return pricedUsage(
+    {
+      input: prompt - cached,
+      cached,
+      output: usage?.completion_tokens ?? 0,
+      reasoning: usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+    },
+    price,
+  );
 }

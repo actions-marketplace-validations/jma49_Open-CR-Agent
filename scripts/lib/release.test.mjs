@@ -168,12 +168,13 @@ describe("readWorkspaces", () => {
     expect(names(publishOrder(workspaces))).toEqual([
       "@open-cr-agent/cloud-contract",
       "@open-cr-agent/core",
+      "@open-cr-agent/code-graph",
       "@open-cr-agent/runtime-direct",
       "@open-cr-agent/vcs-platform",
       "@open-cr-agent/vcs-github",
       "@open-cr-agent/vcs-gitlab",
       "@open-cr-agent/vcs-local",
-      // An optional dependency of the CLI, still published before it.
+      // Optional dependencies of the CLI, still published before it.
       "@open-cr-agent/runtime-opencode",
       "@open-cr-agent/cli",
     ]);

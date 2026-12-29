@@ -47,6 +47,8 @@ describe("model chain resolution", () => {
       { id: "verifier", tier: "standard", models: ["t/std"] },
       { id: "judge", tier: "top", models: ["a/judge"] },
       { id: "helper", tier: "light" },
+      { id: "writer", tier: "standard", models: ["t/std"] },
+      { id: "fixer", tier: "standard", models: ["t/std"] },
     ]);
     expect(agentProvenance(agents, {}).security).toEqual({ tier: "standard", models: ["a/sec"] });
     expect(agentProvenance(agents, {}).helper).toEqual({ tier: "light" });

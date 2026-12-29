@@ -1,76 +1,8 @@
-import { type Finding, type ReviewReport, toReportOutput } from "@open-cr-agent/core";
+import { type ReviewReport, toReportOutput } from "@open-cr-agent/core";
 import { at } from "@open-cr-agent/core/internal";
 import { describe, expect, it } from "vitest";
 import { renderJson, renderText } from "./render.js";
-
-function finding(overrides: Partial<Finding>): Finding {
-  return {
-    id: "id",
-    fingerprint: "0123456789abcdef",
-    reviewer: "correctness",
-    category: "correctness",
-    severity: "warning",
-    file: "src/a.ts",
-    existingCode: "x",
-    title: "Title",
-    body: "Body line 1\nBody line 2",
-    evidence: [],
-    provenance: { task: "t1" },
-    anchor: { method: "hunk", inDiff: true },
-    status: "new",
-    ...overrides,
-  };
-}
-
-const base: ReviewReport = {
-  runId: "20261002T070000Z-abcdef",
-  changeRequest: {
-    id: "1",
-    title: "Working tree changes",
-    description: "",
-    baseSha: "b",
-    headSha: "h",
-  },
-  tier: "lite",
-  verdict: "approved",
-  summary: "No issues found.",
-  coverage: [
-    { path: "src/a.ts", status: "reviewed" },
-    { path: "yarn.lock", status: "excluded", reason: "generated" },
-  ],
-  bundles: [],
-  skipped: [],
-  refuted: [],
-  unverifiedCriticals: 0,
-  remembered: [],
-  tasks: [
-    {
-      taskId: "correctness-1",
-      reviewer: "correctness",
-      bundle: "b",
-      files: [],
-      status: "completed",
-      findings: 2,
-      durationMs: 1,
-      usage: {
-        inputTokens: 1200,
-        outputTokens: 80,
-        reasoningTokens: 0,
-        cachedTokens: 0,
-        costUsd: 0.01,
-      },
-    },
-  ],
-  findings: [],
-  usage: {
-    inputTokens: 1200,
-    outputTokens: 80,
-    reasoningTokens: 40,
-    cachedTokens: 900,
-    costUsd: 0.0031,
-  },
-  warnings: [],
-};
+import { base, finding } from "./report.fakes.js";
 
 describe("renderText", () => {
   it("renders findings grouped by file with locations", () => {
@@ -119,6 +51,31 @@ describe("renderText", () => {
     );
   });
 
+  it("shows a finding's checked fix under it, and how many were proposed", () => {
+    const report: ReviewReport = {
+      ...base,
+      findings: [
+        finding({
+          lineRange: { start: 3, end: 4 },
+          fix: { startLine: 3, endLine: 4, replacement: "if (!a) return;\nreturn a.b;" },
+        }),
+        finding({
+          lineRange: { start: 9, end: 9 },
+          fix: { startLine: 9, endLine: 9, replacement: "" },
+        }),
+      ],
+      fixes: { asked: 3, proposed: 2, rejected: [{ fingerprint: "f", reason: "syntax" }] },
+    };
+    const text = renderText(report, ".ocra/sessions/s1");
+    expect(text).toContain(
+      ["    Fix (replaces L3-4):", "      if (!a) return;", "      return a.b;"].join("\n"),
+    );
+    expect(text).toContain(["    Fix (replaces L9):", "      (deletes the lines)"].join("\n"));
+    expect(text).toContain(
+      "Proposed 2 checked fix(es) for the 3 finding(s) a fix was asked for (see the JSON report).",
+    );
+  });
+
   it("says when nothing was found and flags incomplete runs", () => {
     const report: ReviewReport = {
       ...base,
@@ -136,6 +93,17 @@ describe("renderText", () => {
     const nothingSelected = { ...base, coverage: [at(base.coverage, 1)] };
     expect(renderText(nothingSelected)).toContain(
       "Nothing to review: no changed file was selected.",
+    );
+  });
+
+  it("says a daily limit left files unreviewed", () => {
+    const report: ReviewReport = {
+      ...base,
+      coverage: [...base.coverage, { path: "src/b.ts", status: "failed" }],
+      tasks: [...base.tasks, { ...at(base.tasks, 0), status: "failed", quota: "daily_limit" }],
+    };
+    expect(renderText(report)).toContain(
+      "Incomplete: 1 selected file(s) were not reviewed; the model provider refused calls because a daily limit was reached.",
     );
   });
 
@@ -234,7 +202,7 @@ describe("renderText", () => {
     };
     for (const report of [failed, skipped]) {
       expect(renderText(report)).toContain("Verdict: not reached (nothing was reviewed)");
-      expect(renderText(report)).toContain("Nothing was reviewed.");
+      expect(renderText(report)).toContain("Nothing was reviewed: ");
       expect(renderText(report)).not.toContain("No issues found");
       expect(renderText(report)).not.toContain("Verdict: approved");
     }

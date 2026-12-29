@@ -6,6 +6,32 @@ import { z } from "zod";
 // only gains optional fields, and docs/schema/plan.v1.json is generated from
 // here (npm run schema).
 export const cliPlanOutputSchema = planOutputSchema.extend({
+  testEvidence: z
+    .strictObject({
+      base: z.string(),
+      historyDepth: z.number().int().nonnegative().exactOptional(),
+      status: z.enum(["ready", "unavailable", "large_change"]),
+      suggestions: z
+        .array(
+          z.strictObject({
+            path: z.string(),
+            via: z.array(z.string()).max(2),
+            together: z.array(z.string()).max(30),
+            coChanges: z.number().int().nonnegative(),
+            rule: z.string().nullable(),
+            lastSharedAgo: z.number().int().nonnegative().exactOptional(),
+            pressure: z
+              .strictObject({
+                path: z.string(),
+                lines: z.number().int().nonnegative(),
+                limit: z.number().int().positive(),
+              })
+              .exactOptional(),
+          }),
+        )
+        .max(3),
+    })
+    .exactOptional(),
   settings: z.array(
     z.strictObject({
       key: z.string(),

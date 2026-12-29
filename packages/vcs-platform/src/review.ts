@@ -1,13 +1,26 @@
 import type {
+  ChangeChecks,
+  ChangeCommit,
+  ChangeConflicts,
   ChangeRequest,
   CodeMatch,
+  CommitResult,
   FileDiff,
+  LinkedTask,
+  Mention,
+  MentionRef,
   PriorFinding,
   PriorReview,
   ReviewReport,
+  RoundNote,
   VcsAdapter,
 } from "@open-cr-agent/core";
-import { errorMessage, isUnfinished } from "@open-cr-agent/core";
+import { errorMessage, isUnfinished, OcraError } from "@open-cr-agent/core";
+import { checksOfChange } from "./checks.js";
+import { OVERRIDE, REMEMBER } from "./commands.js";
+import { commitToChangeRequest, type MergeSource, mergeToChangeRequest } from "./commit.js";
+import { mentionOf } from "./conversation.js";
+import { declinedFindings, declinesFinding, findingOf } from "./declined.js";
 import type {
   Bot,
   InlineFinding,
@@ -16,12 +29,13 @@ import type {
   PlatformThread,
   ReviewPlatform,
 } from "./platform.js";
-import { FINDING_MARKER, inlineBody, renderSummary } from "./render.js";
+import { inlineBody, renderSummary } from "./render.js";
+import { renderRoundNote } from "./round-note.js";
 import { lostProgress, type ReviewState, readState, SUMMARY_MARKER } from "./state.js";
 
 // Where the code under review is read from: the CLI passes the local git
 // adapter on the change request's base..head range.
-export type CodeSource = Pick<VcsAdapter, "getDiff" | "readFile" | "searchCode">;
+export type CodeSource = Pick<VcsAdapter, "getDiff" | "readFile" | "searchCode" | "listFiles">;
 
 // The repository's history, to review only what changed since the previous
 // review. The CLI answers from the local clone.
@@ -34,31 +48,14 @@ export interface PlatformReviewOptions {
   platform: ReviewPlatform;
   code: CodeSource;
   history?: History;
+  merge?: MergeSource;
 }
 
-const OVERRIDE = /^\/ocra override ([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?)\s+(\S.*)$/m;
 const MAX_OVERRIDE_REASON = 300;
+const MAX_NOTE = 2_000;
+const MAX_NOTES = 20;
 const MAX_REPLIES = 3;
 const MAX_REPLY_CHARS = 1_000;
-
-const DECLINE =
-  /^(won['’]?t fix|wontfix|will not fix|by design|false positive|not a bug|working as intended|intended behaviou?r)(?=$|[\s.,;:!—–-])/i;
-const COMMAND = /^\/ocra dismiss\b/im;
-
-// A dismissal takes a clear decline: an explicit `/ocra dismiss`, or a reply
-// that opens with a decline and does not ask. Words anywhere else in a reply
-// ("this is not intended", "is this by design?", "acknowledged, will fix")
-// do not dismiss, since a dismissed finding leaves the verdict. Disagreement
-// ("I disagree") keeps the finding reported.
-export function declinesFinding(reply: string): boolean {
-  if (COMMAND.test(reply)) return true;
-  const opening =
-    reply
-      .trim()
-      .split(/(?<=[.!?])\s|\n/)[0]
-      ?.trim() ?? "";
-  return DECLINE.test(opening) && !opening.endsWith("?");
-}
 
 // The review conversation on a code review platform, the same on every one:
 // which earlier state and which comments count, who may override or dismiss,
@@ -80,17 +77,52 @@ export class PlatformReview implements VcsAdapter {
   async getChangeRequest(): Promise<ChangeRequest> {
     const cr = await this.changeRequest();
     const override = await this.override(cr);
+    const remember = await this.remembered(cr);
+    const declined = await this.declined();
     return {
       id: cr.id,
       title: cr.title,
       description: cr.description,
       baseSha: cr.baseSha,
       headSha: cr.headSha,
+      ...(cr.branch ? { branch: cr.branch } : {}),
       ...(override ? { override } : {}),
+      ...(remember.length > 0 ? { remember } : {}),
+      ...(declined.length > 0 ? { declined } : {}),
     };
   }
 
-  // "Break glass": `/ocra override <commit> <reason>` from someone with
+  // `@ocra-cloud remember <note>`: the rest of the comment, from someone with
+  // write access, unedited by anyone else. Any writer may, the author too:
+  // the note only becomes a learning through `ocra learn remember`, whose
+  // pull request the team can require a person to review.
+  private async remembered(
+    cr: PlatformChangeRequest,
+  ): Promise<NonNullable<ChangeRequest["remember"]>> {
+    const comments = await this.comments().catch(() => []);
+    const bot = await this.bot();
+    const notes: NonNullable<ChangeRequest["remember"]> = [];
+    for (const c of comments) {
+      if (notes.length >= MAX_NOTES) break;
+      const login = c.author;
+      const note = REMEMBER.exec(c.body)?.[1]?.trim();
+      if (!note || !login || bot.is(login) || c.body.includes(SUMMARY_MARKER)) continue;
+      if (!(await this.unedited(c, login)) || !(await this.canWrite(login))) continue;
+      notes.push({ by: login, note: note.slice(0, MAX_NOTE), ref: `${cr.id}/${c.id}` });
+    }
+    return notes;
+  }
+
+  // Best effort, like every read of threads: without them none is declined.
+  private async declined(): Promise<NonNullable<ChangeRequest["declined"]>> {
+    const prior = await this.priorState();
+    if (!("state" in prior) || !prior.state) return [];
+    const threads = await this.threads().catch(() => []);
+    const canWrite = (login: string) => this.canWrite(login);
+    return declinedFindings(threads, prior.state.findings, await this.bot(), canWrite);
+  }
+
+  // "Break glass": `@ocra-cloud override <commit> <reason>` from someone with
   // write access other than the author lets a blocking verdict pass for that
   // commit only, so a later push with new problems needs a new decision. The
   // author can never overrule the review of their own change. Comments are
@@ -137,6 +169,14 @@ export class PlatformReview implements VcsAdapter {
     return known;
   }
 
+  mention(ref: MentionRef): Promise<Mention> {
+    return mentionOf(ref, {
+      platform: this.platform,
+      bot: () => this.bot(),
+      canWrite: (login) => this.canWrite(login),
+    });
+  }
+
   getDiff(): Promise<FileDiff[]> {
     return this.options.code.getDiff();
   }
@@ -147,6 +187,39 @@ export class PlatformReview implements VcsAdapter {
 
   searchCode(literal: string): Promise<CodeMatch[]> {
     return this.options.code.searchCode(literal);
+  }
+
+  async listFiles(dir: string): Promise<string[]> {
+    return (await this.options.code.listFiles?.(dir)) ?? [];
+  }
+
+  async commit(commit: ChangeCommit): Promise<CommitResult> {
+    const read = await this.changeRequest();
+    return commit.mergeParent === undefined
+      ? commitToChangeRequest(this.platform, read, commit)
+      : mergeToChangeRequest(this.platform, this.options.merge, read, commit);
+  }
+
+  async conflicts(headSha: string): Promise<ChangeConflicts | undefined> {
+    const { merge } = this.options;
+    if (!merge) throw new OcraError("VCS_API_FAILED", "no local clone to read a merge in");
+    const mergeParent = await this.platform.baseHead();
+    const found = await merge.conflicts(headSha, mergeParent);
+    return found && { mergeParent, ...found };
+  }
+
+  // A comment of its own: a round's note never replaces the review's summary.
+  async note(round: RoundNote): Promise<void> {
+    const body = renderRoundNote(round, this.platform.text.changeRequest);
+    await this.platform.writeSummary(undefined, body);
+  }
+
+  checks(headSha: string): Promise<ChangeChecks> {
+    return checksOfChange(this.platform, headSha);
+  }
+
+  linkedTasks(): Promise<LinkedTask[]> {
+    return this.once("linkedTasks", () => this.platform.linkedTasks());
   }
 
   async getPriorReview(): Promise<PriorReview | undefined> {
@@ -257,12 +330,14 @@ export class PlatformReview implements VcsAdapter {
       ...(await this.ownThreads()),
     ]);
 
+    const held = new Set(report.inline?.held.map((h) => h.fingerprint));
     const fresh: InlineFinding[] = report.findings.flatMap((f) => {
-      if (alreadyCommented.has(f.fingerprint) || !f.lineRange || !f.anchor.inDiff) return [];
+      if (alreadyCommented.has(f.fingerprint) || held.has(f.fingerprint)) return [];
+      if (!f.lineRange || !f.anchor.inDiff) return [];
       return [
         {
           finding: { ...f, lineRange: f.lineRange },
-          body: inlineBody(f, this.platform.suggestionFence),
+          body: inlineBody(f, this.platform.suggestionFence, report.agent),
         },
       ];
     });
@@ -415,14 +490,4 @@ export class PlatformReview implements VcsAdapter {
     }
     return value;
   }
-}
-
-// The finding a thread of ocra's is about: its first comment is ocra's, with
-// a marker, and nobody else edited it. An edited marker could point a
-// reviewer's resolution or reply at another finding, or hide one.
-function findingOf(thread: PlatformThread, bot: Bot): string | undefined {
-  const first = thread.comments[0];
-  const fingerprint = first && FINDING_MARKER.exec(first.body)?.[1];
-  if (!first || !fingerprint || !bot.is(first.author)) return undefined;
-  return first.editor === undefined || bot.is(first.editor) ? fingerprint : undefined;
 }

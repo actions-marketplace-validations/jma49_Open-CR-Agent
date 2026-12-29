@@ -1,6 +1,7 @@
 ---
 title: Installation
 description: Requirements, installing ocra from npm, and building it from source.
+icon: Download
 ---
 
 <Callout>
@@ -13,7 +14,7 @@ ocra is an early 0.x release: options and output may still change between minor 
 
 - **Node.js 22.19** or newer
 - **Git**
-- An API key for at least one model provider
+- An API key for at least one model provider, or [a local Codex sign-in](#with-codex)
 
 The default OpenCode runtime comes along as an optional dependency; to leave it out, see [Without OpenCode](#without-opencode).
 
@@ -34,6 +35,25 @@ npx @open-cr-agent/cli review
 
 npm 11.16 and later warn that `opencode-ai` has an install script not covered by `allowScripts`, and npm 12 blocks it. ocra does not need it (it finds the binary in the platform package), so leave it blocked.
 
+## With Codex
+
+For local reviews without a separate model key, use ocra 0.27.0 or later and [Codex CLI](https://github.com/openai/codex) 0.172.0 or later. If your installed ocra is older and npm does not yet have that version, [build from source](#from-source). Keep ocra's default optional dependencies installed: the Codex runtime needs the MCP SDK to serve ocra's review tools.
+
+Run `codex login` and make sure `codex` is on your PATH (or point `OCRA_CODEX_BIN` to it). In your repository, set these fields in `.ocra/config.json`, then run `ocra review`:
+
+```json
+{
+  "runtime": "codex",
+  "models": {
+    "top": "codex/default",
+    "standard": "codex/default",
+    "light": "codex/default"
+  }
+}
+```
+
+This uses your ChatGPT plan, not a key from your shell. For CI use a [key-based runtime](./providers#choosing-the-runtime).
+
 ## Without OpenCode
 
 The OpenCode runtime, `@open-cr-agent/runtime-opencode`, is about 165 MB of the 175 MB an install takes. If every model is on a declared endpoint and the configuration sets `"runtime": "direct"` ([Choosing the runtime](./providers#choosing-the-runtime)), leave it out. `npm install -g` installs optional dependencies regardless, so install into a directory of its own:
@@ -47,13 +67,17 @@ npm install --prefix ~/.ocra --omit=optional @open-cr-agent/cli
 
 In the GitHub Action, the input `opencode: false` does the same ([GitHub](./github#the-runtime)).
 
+`npm audit` on an install with OpenCode reports a critical advisory in `cross-spawn`, which OpenCode's SDK (`@opencode-ai/sdk`) pins at a version that can run the wrong command when it starts a batch file on Windows. ocra does not reach that code: it starts OpenCode with Node's own `spawn` and uses only the SDK's HTTP client. An install without OpenCode reports nothing. In a project of your own, an `overrides` entry (`"cross-spawn": "^7.1.2"`) clears the report as well.
+
 ## Container image
 
-Each release since 0.2.0 is also a container image for amd64 and arm64, `ghcr.io/jma49/ocra:<version>`: the just-published packages installed as the GitHub Action installs them (pinned dependencies, signatures and provenance checked), with git, running as the unprivileged `node` user.
+Each release since 0.2.0 is also a container image for amd64 and arm64, `ghcr.io/ocrahq/ocra:<version>`: the just-published packages installed as the GitHub Action installs them (pinned dependencies, signatures and provenance checked), with git, running as the unprivileged `node` user.
+
+The example tracks the version in this source tree. If that version is not published yet, use the latest [released version](https://github.com/ocrahq/Open-CR-Agent/releases).
 
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/repo" \
-  --env GEMINI_API_KEY ghcr.io/jma49/ocra:0.7.0 ocra review --from main
+  --env GEMINI_API_KEY ghcr.io/ocrahq/ocra:0.33.1 ocra review --from main
 ```
 
 Images after 0.2.0 have `ocra` as entrypoint, so `docker run <image> review --from main` works; a leading `ocra` works with every image. Run as your own user so it can write `.ocra/sessions/`, and pass the model key and `OCRA_*` variables with `--env`. To check an image's origin, see [Verifying a release](./stability#verifying-a-release).
@@ -63,7 +87,7 @@ Images after 0.2.0 have `ocra` as entrypoint, so `docker run <image> review --fr
 To work on ocra or run an unreleased version:
 
 ```bash
-git clone https://github.com/jma49/Open-CR-Agent.git
+git clone https://github.com/ocrahq/Open-CR-Agent.git
 cd Open-CR-Agent
 npm install
 npm run build
@@ -91,3 +115,12 @@ ocra looks for OpenCode in `opencode-ai`'s platform package, then in `opencode-a
 ```bash
 export OCRA_OPENCODE_BIN=/path/to/opencode
 ```
+
+## Next steps
+
+<Cards>
+  <Card icon="Play" title="Run your first review" href="./quickstart">Add a model key and review a change.</Card>
+  <Card icon="Cpu" title="Choose a model provider" href="./providers">What each provider needs, and your own endpoint.</Card>
+  <Card icon="GitPullRequest" title="Review pull requests on GitHub" href="./github">Run ocra in CI on every pull request.</Card>
+  <Card icon="GitMerge" title="Review merge requests on GitLab" href="./gitlab">The same review on GitLab.com or self-managed.</Card>
+</Cards>

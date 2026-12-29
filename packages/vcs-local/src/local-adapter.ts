@@ -10,7 +10,9 @@ import {
   type VcsAdapter,
 } from "@open-cr-agent/core";
 import { isNotFound, parseUnifiedDiff } from "@open-cr-agent/core/internal";
-import { attributesFrom, GitError, git, isShallow, SHALLOW_HINT } from "./git.js";
+import { BlobReader } from "./blob-reader.js";
+import { attributesFrom, GitError, git, hasBatchCommand, isShallow, SHALLOW_HINT } from "./git.js";
+import { CodeSearch } from "./search.js";
 import { MAX_READ_BYTES, WorkingTree } from "./working-tree.js";
 
 export type LocalTarget =
@@ -31,8 +33,6 @@ interface ResolvedTarget {
 }
 
 const WORKING_TREE = "working-tree";
-const SEARCH_RESULT_LIMIT = 100;
-const SEARCH_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 // Explicit prefixes and flags keep the output parseable whatever the user's
 // diff configuration (noprefix, mnemonicPrefix, external drivers, relative).
@@ -57,6 +57,8 @@ export class LocalGitAdapter implements VcsAdapter {
   readonly name = "local";
   private resolved: Promise<ResolvedTarget> | undefined;
   private workingTree: WorkingTree | undefined;
+  private search: CodeSearch | undefined;
+  private blobs: BlobReader | undefined;
 
   private readonly options: LocalGitOptions;
 
@@ -93,8 +95,11 @@ export class LocalGitAdapter implements VcsAdapter {
       return this.workingTree.read(inside);
     }
 
+    const name = `${head}:${inside.split(sep).join("/")}`;
+    const batched = await this.readBatched(root, name);
+    if (batched !== "alone") return batched;
     try {
-      return await git(["cat-file", "blob", `${head}:${inside.split(sep).join("/")}`], {
+      return await git(["cat-file", "blob", name], {
         cwd: root,
         truncateAt: MAX_READ_BYTES,
       });
@@ -104,40 +109,56 @@ export class LocalGitAdapter implements VcsAdapter {
     }
   }
 
-  async searchCode(literal: string): Promise<CodeMatch[]> {
-    const { root, base, head } = await this.target();
-    const attributes = head === undefined ? [] : await attributesFrom(root, base);
-    const args = [
-      ...attributes,
-      "grep",
-      "-n",
-      "-z",
-      "-I",
-      "--no-color",
-      "--full-name",
-      "-F",
-      "-m",
-      "20",
-    ];
-    if (head === undefined) args.push("--untracked");
-    args.push("-e", literal);
-    if (head !== undefined) args.push(head);
-    const out = await git([...args, "--"], {
-      cwd: root,
-      okExitCodes: [0, 1],
-      truncateAt: SEARCH_OUTPUT_BYTES,
+  // "alone": read with a process of its own, as a blob over the read limit
+  // (its start is read) or a name the batch protocol cannot carry is.
+  private async readBatched(root: string, name: string): Promise<string | undefined | "alone"> {
+    if (/[\r\n]/.test(name) || !(await hasBatchCommand(root))) return "alone";
+    this.blobs ??= new BlobReader(root);
+    try {
+      const read = await this.blobs.read(name, MAX_READ_BYTES);
+      return read === undefined ? undefined : "text" in read ? read.text : "alone";
+    } catch {
+      return "alone";
+    }
+  }
+
+  // The files directly in a directory of the reviewed revision, as readFile
+  // takes their paths; in the workspace, those git tracks or would.
+  async listFiles(dir: string): Promise<string[]> {
+    const { root, head } = await this.target();
+    const absolute = resolve(root, dir);
+    // relative(), not ===: git names the root with forward slashes on Windows.
+    const inside = relative(root, absolute) === "" ? "" : relativeInside(root, absolute);
+    if (inside === undefined) return [];
+    const prefix = inside === "" ? "" : `${inside.split(sep).join("/")}/`;
+    const pathspec = prefix || ".";
+    const paths =
+      head === undefined
+        ? (
+            await git(
+              ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", pathspec],
+              {
+                cwd: root,
+              },
+            )
+          ).split("\0")
+        : (await git(["ls-tree", "-z", head, "--", pathspec], { cwd: root }))
+            .split("\0")
+            .filter((entry) => /^100(644|755) blob /.test(entry))
+            .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+    const direct = paths.filter(
+      (p) =>
+        p.length > prefix.length && p.startsWith(prefix) && !p.slice(prefix.length).includes("/"),
+    );
+    return [...new Set(direct)].sort();
+  }
+
+  searchCode(literal: string): Promise<CodeMatch[]> {
+    this.search ??= new CodeSearch(async () => {
+      const { root, base, head } = await this.target();
+      return { root, head, attributes: head === undefined ? [] : await attributesFrom(root, base) };
     });
-    const prefix = head === undefined ? "" : `${head}:`;
-    const lines = out.split("\n");
-    // Output cut at the byte cap ends inside a line.
-    if (!out.endsWith("\n")) lines.pop();
-    return lines
-      .filter((line) => line !== "")
-      .slice(0, SEARCH_RESULT_LIMIT)
-      .map((line) => {
-        const [path = "", lineNumber = "0", ...text] = line.split("\0");
-        return { path: path.slice(prefix.length), line: Number(lineNumber), text: text.join("\0") };
-      });
+    return this.search.search(literal);
   }
 
   async remoteUrl(remote: string): Promise<string> {

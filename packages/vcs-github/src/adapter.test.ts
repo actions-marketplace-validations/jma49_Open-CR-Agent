@@ -27,6 +27,7 @@ describe("GitHubAdapter", () => {
       description: "",
       baseSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       headSha: "cccccccccccccccccccccccccccccccccccccccc",
+      branch: "feat",
     });
   });
 
@@ -77,6 +78,15 @@ describe("GitHubAdapter", () => {
       (review?.body as { comments: { body: string }[] } | undefined)?.comments ?? [];
     expect(comment).toMatchObject({ start_line: 3, line: 4 });
     expect(comment?.body).toMatch(/\n\n```suggestion\nconst ok = true;\nreturn ok;\n```$/);
+  });
+
+  it("says what the review found, by severity, above its inline comments", async () => {
+    const { calls, fetchImpl } = fakeGitHub();
+    await adapter(fetchImpl).publish(report([finding(A, true)]));
+    const review = calls.find((c) => c.path === "/pulls/7/reviews");
+    expect((review?.body as { body: string } | undefined)?.body).toBe(
+      "ocra: 1 warning. The summary comment has the verdict and what is still open.",
+    );
   });
 
   it("updates its own summary and does not repeat inline comments", async () => {
@@ -199,7 +209,9 @@ describe("GitHubAdapter", () => {
     const review = calls.find((c) => c.path === "/pulls/7/reviews")?.body as {
       comments: { body: string }[];
     };
-    expect(review.comments[0]?.body).toContain("· critical · unverified (verifier unsure) ·");
+    expect(review.comments[0]?.body).toContain(
+      "Critical · security · unverified (verifier unsure)",
+    );
     const body = postedSummary(calls);
     expect(body).toContain("1 critical finding(s) are not verified");
     expect(body).toContain("Do not use it as a security gate.");

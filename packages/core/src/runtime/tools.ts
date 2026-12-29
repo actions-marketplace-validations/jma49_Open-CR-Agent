@@ -1,6 +1,6 @@
 import { z } from "zod";
+import type { ToolDefinition } from "../contracts.js";
 import { severitySchema } from "../domain.js";
-import type { ToolDefinition } from "../plugin/types.js";
 import { data as promptData } from "../review/prompt-text.js";
 import { REVIEW_TOOLS } from "../review/tools.js";
 
@@ -37,7 +37,15 @@ const reportFindingInput = z.object({
   title: z.string().min(1),
   body: z.string().min(1),
   suggestion: z.string().optional(),
-  evidence: z.array(z.string()).optional(),
+  // Reviewers send one sentence of evidence as a bare string often enough
+  // that refusing it lost more than a quarter of the reports.
+  evidence: z
+    .preprocess((value) => (typeof value === "string" ? [value] : value), z.array(z.string()))
+    .optional(),
+  rule: z
+    .string()
+    .optional()
+    .describe("Id of the repository rule or team learning the finding applies, when one does"),
 });
 
 // Tool results carry repository text back to the model, so they are data
@@ -102,6 +110,18 @@ const codeSearch: ToolDefinition = {
   },
 };
 
+const readLearning: ToolDefinition = {
+  name: REVIEW_TOOLS.readLearning,
+  description:
+    "Read a team learning listed in <ocra_learning_index> by its id: its title and what to check.",
+  inputSchema: z.object({ id: z.string().min(1) }),
+  async execute(args, context) {
+    const { id } = args as { id: string };
+    const learning = context.readLearning?.(id);
+    return promptData(learning ?? `No learning with id ${id}.`);
+  },
+};
+
 const reportFinding: ToolDefinition = {
   name: REVIEW_TOOLS.reportFinding,
   description: "Report one confirmed defect. Call once per issue.",
@@ -116,10 +136,14 @@ const taskDone: ToolDefinition = {
   execute: async () => "Done.",
 };
 
+// What a task with its own toolset (TaskToolset) reads the change with.
+export const readTools: readonly ToolDefinition[] = [readFile, readDiff, codeSearch];
+
 export const reviewTools: readonly ToolDefinition[] = [
   readFile,
   readDiff,
   codeSearch,
+  readLearning,
   reportFinding,
   taskDone,
 ];

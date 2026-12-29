@@ -2,15 +2,21 @@ import {
   coverageGaps,
   type Finding,
   type ReviewReport,
-  type Severity,
   toReportOutput,
   type Verification,
 } from "@open-cr-agent/core";
-import { serializeOutput, unconfirmedCriticals } from "@open-cr-agent/core/internal";
+import {
+  compareText,
+  nothingReviewedSummary,
+  quotaNote,
+  SEVERITIES,
+  serializeOutput,
+  unconfirmedCriticals,
+  whollyUnreviewedCount,
+} from "@open-cr-agent/core/internal";
 import { forTerminal } from "../../io/terminal.js";
-import { partlyReviewed, partlyReviewedCount } from "./partly-reviewed.js";
+import { partlyReviewed } from "./partly-reviewed.js";
 
-const SEVERITIES: Severity[] = ["critical", "warning", "suggestion"];
 const VERIFICATION: Record<Verification, string> = {
   confirmed: "verified",
   uncertain: "unverified",
@@ -27,18 +33,21 @@ export const safeJson = serializeOutput;
 
 export function renderText(report: ReviewReport, sessionDir?: string): string {
   const incomplete = report.tasks.filter((t) => t.status !== "completed");
-  const { notReviewed, nothingReviewed, incomplete: partly } = coverageGaps(report);
+  const gaps = coverageGaps(report);
   const lines: string[] = [
     `Review: ${report.changeRequest.title}`,
     coverageLine(report),
-    ...(nothingReviewed
+    ...(gaps.nothingReviewed
       ? ["Verdict: not reached (nothing was reviewed)"]
-      : [`Verdict: ${report.verdict.replaceAll("_", " ")}`, ...indented(report.summary, "  ")]),
+      : [
+          `Verdict: ${report.verdict.replaceAll("_", " ")}`,
+          ...(report.summary.trim() === "" ? [] : indented(report.summary, "  ")),
+        ]),
     "",
   ];
 
   if (report.findings.length === 0) {
-    lines.push(emptyMessage(report, nothingReviewed, notReviewed), "");
+    lines.push(emptyMessage(report, gaps.nothingReviewed, gaps.notReviewed), "");
   } else {
     for (const [file, findings] of groupByFile(report.findings)) {
       lines.push(file);
@@ -104,26 +113,32 @@ export function renderText(report: ReviewReport, sessionDir?: string): string {
       `Judge merged ${judged.merged.length} duplicate group(s) and dropped ${judged.dropped.length} finding(s) (see the JSON report).`,
     );
   }
+  const fixes = report.fixes;
+  if (fixes && fixes.asked > 0) {
+    lines.push(
+      `Proposed ${fixes.proposed} checked fix(es) for the ${fixes.asked} finding(s) a fix was asked for (see the JSON report).`,
+    );
+  }
   if (incomplete.length > 0) {
     lines.push(
       `Incomplete: ${incomplete.length} of ${report.tasks.length} review task(s) did not finish.`,
     );
   }
-  const missed = notReviewed - partlyReviewedCount(partly);
+  const missed = whollyUnreviewedCount(gaps);
   if (missed > 0) {
     const limit = report.spendLimit?.reached
       ? `; the spend limit of $${report.spendLimit.usd} was reached`
-      : "";
+      : quotaNote(report.tasks);
     lines.push(`Incomplete: ${missed} selected file(s) were not reviewed${limit}.`);
   }
-  for (const line of partlyReviewed(partly)) lines.push(`Incomplete: ${line}`);
+  for (const line of partlyReviewed(gaps.incomplete)) lines.push(`Incomplete: ${line}`);
   for (const warning of report.warnings) lines.push(`Warning: ${warning}`);
   lines.push(`Run: ${report.runId}${sessionDir ? ` (${sessionDir})` : ""}`);
   return forTerminal(`${lines.join("\n")}\n`);
 }
 
 function emptyMessage(report: ReviewReport, nothingReviewed: boolean, notReviewed: number): string {
-  if (nothingReviewed) return "Nothing was reviewed.";
+  if (nothingReviewed) return nothingReviewedSummary(report.tasks);
   if (notReviewed > 0) return "No issues found in the files that were reviewed.";
   const open = report.rereview
     ? report.rereview.notReproduced.length +
@@ -165,6 +180,14 @@ function renderFinding(finding: Finding): string[] {
   ];
   lines.push(...indented(finding.body, indent));
   if (finding.suggestion) lines.push(...indented(`Suggestion: ${finding.suggestion}`, indent));
+  if (finding.fix) {
+    const { startLine, endLine, replacement } = finding.fix;
+    const span = startLine === endLine ? `L${startLine}` : `L${startLine}-${endLine}`;
+    lines.push(`${indent}Fix (replaces ${span}):`);
+    lines.push(
+      ...indented(replacement === "" ? "(deletes the lines)" : replacement, `${indent}  `),
+    );
+  }
   return lines;
 }
 
@@ -174,7 +197,7 @@ function indented(text: string, indent: string): string[] {
 
 function groupByFile(findings: readonly Finding[]): Map<string, Finding[]> {
   const groups = new Map<string, Finding[]>();
-  for (const finding of [...findings].sort((a, b) => a.file.localeCompare(b.file))) {
+  for (const finding of [...findings].sort((a, b) => compareText(a.file, b.file))) {
     const list = groups.get(finding.file) ?? [];
     list.push(finding);
     groups.set(finding.file, list);

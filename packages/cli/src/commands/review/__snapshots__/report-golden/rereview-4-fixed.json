@@ -87,6 +87,7 @@
     "mode": "incremental",
     "since": "a3ed68ab4830af30fc1ae7bb039e802742a173f3"
   },
+  "linkedTasks": [],
   "anchoring": {
     "byMethod": {
       "hunk": 0,
@@ -100,7 +101,7 @@
   },
   "provenance": {
     "ocraVersion": "<version>",
-    "promptHash": "b9dfa2581504f18c",
+    "promptHash": "32a9ae721cad405a",
     "configHash": "a8df404aed89c340",
     "sampling": {},
     "agents": {
@@ -127,6 +128,12 @@
       },
       "helper": {
         "tier": "light"
+      },
+      "writer": {
+        "tier": "standard"
+      },
+      "fixer": {
+        "tier": "standard"
       }
     }
   },

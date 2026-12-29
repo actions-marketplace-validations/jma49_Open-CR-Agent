@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { AttemptRecord, IncompleteEnding, Usage } from "../contracts.js";
+import type { AttemptRecord, IncompleteEnding, QuotaStop, Usage } from "../contracts.js";
+import type { ProjectDocUse } from "../docs/project-docs.js";
 import type {
   AnchorMethod,
   ChangeRequest,
@@ -9,12 +10,21 @@ import type {
   TaskFinding,
   Verdict,
 } from "../domain.js";
+import type { FixSummary } from "../fix/propose.js";
 import type { JudgeDecisions } from "../judge/judge.js";
+import type { LearningUse } from "../knowledge/learning.js";
 import type { SkippedCell } from "../matrix/matrix.js";
 import type { RememberedEntry } from "../memory/memory.js";
+import type { MergeCheckResult } from "../merge-checks/merge-check.js";
+import type { AnalyzerEvidenceUse } from "../sarif/evidence.js";
 import type { ExclusionReason } from "../select/select.js";
-import type { RefutedFinding } from "../verify/verify.js";
+import type { LinkedTaskUse } from "../task/linked-task.js";
+import { clip } from "../text.js";
+import type { Recalibration, RefutedFinding } from "../verify/verify.js";
+import type { Walkthrough } from "../walkthrough/walkthrough.js";
+import type { InlineSelection } from "./inline.js";
 import type { RunProvenance } from "./provenance.js";
+import type { ReviewTrace } from "./trace.js";
 
 // "unchanged": reviewed by an earlier run and not changed since, so not
 // reviewed again; its earlier findings carry over. "incomplete": a reviewer's
@@ -46,7 +56,7 @@ export function coverageGaps(run: {
   incomplete: Record<IncompleteEnding, number>;
 } {
   const notReviewed = run.coverage.filter(isUnfinished).length;
-  const incomplete = { step_cap: 0, stopped_early: 0 };
+  const incomplete = { step_cap: 0, context_window: 0, stopped_early: 0 };
   for (const c of run.coverage) if (c.status === "incomplete") incomplete[c.ended] += 1;
   // Unchanged files were reviewed by an earlier run, and their findings and
   // verdict carry over: a re-review whose new files all failed still has them.
@@ -56,6 +66,50 @@ export function coverageGaps(run: {
     run.coverage.some((c) => c.status === "reviewed" || c.status === "unchanged") ||
     run.tasks.some((t) => t.status === "completed");
   return { notReviewed, nothingReviewed: notReviewed > 0 && !reviewed, incomplete };
+}
+
+export function whollyUnreviewedCount({
+  notReviewed,
+  incomplete,
+}: ReturnType<typeof coverageGaps>): number {
+  return notReviewed - Object.values(incomplete).reduce((sum, count) => sum + count, 0);
+}
+
+const REFUSED: Record<QuotaStop, string> = {
+  daily_limit: "a daily limit was reached",
+  rate_limit: "a rate limit outlasted the run's waits",
+};
+
+// What stopped the tasks no model would take, for the line that counts the
+// files left unreviewed; empty when quota stopped none.
+export function quotaNote(tasks: readonly Pick<TaskOutcome, "quota">[]): string {
+  const stop = tasks.some((t) => t.quota === "daily_limit")
+    ? "daily_limit"
+    : tasks.find((t) => t.quota !== undefined)?.quota;
+  return stop ? `; the model provider refused calls because ${REFUSED[stop]}` : "";
+}
+
+const NOTHING_REVIEWED = "Nothing was reviewed";
+const MAX_QUOTED_ERROR = 300;
+
+// Why a run reviewed nothing, for every surface that shows its summary: the
+// models refusing the calls is the reader's to fix (wait, or raise a limit),
+// which "no reviewer finished" does not tell them.
+export function nothingReviewedSummary(
+  tasks: readonly Pick<TaskOutcome, "status" | "error" | "quota">[],
+): string {
+  const failed = tasks.filter((t) => t.status === "failed");
+  const refused = failed.filter((t) => t.quota !== undefined);
+  if (failed.length > 0 && refused.length === failed.length) {
+    return refused.some((t) => t.quota === "daily_limit")
+      ? `${NOTHING_REVIEWED}: the model provider refused every call because ${REFUSED.daily_limit}. Run the review again after the limit resets.`
+      : `${NOTHING_REVIEWED}: the model provider refused every call because ${REFUSED.rate_limit}. Run the review again later.`;
+  }
+  const error = failed.find((t) => t.error !== undefined)?.error;
+  if (error !== undefined) {
+    return `${NOTHING_REVIEWED}: ${failed.length} review task(s) failed. The first error: ${clip(error, MAX_QUOTED_ERROR)}`;
+  }
+  return `${NOTHING_REVIEWED}: no reviewer covered or finished any selected file.`;
 }
 
 // An incomplete review: it left an unfinished file or a critical finding
@@ -101,6 +155,8 @@ export interface TaskOutcome {
   files: string[];
   status: TaskStatus;
   error?: string;
+  // Every model the task could use was out of quota, so no model reviewed it.
+  quota?: QuotaStop;
   // The task finished without its agent calling the done tool: its files
   // count as only partly reviewed.
   ended?: IncompleteEnding;
@@ -112,6 +168,10 @@ export interface TaskOutcome {
   // The earlier run this task's result was taken from (--resume): its usage
   // is what that run paid, and this run paid nothing for it.
   reusedFrom?: string;
+  // Its agent ended without the done tool and was given one more turn, with
+  // only the reporting tools, to report what it had confirmed; findings: how
+  // many it reported in that turn.
+  wrapUp?: { findings: number };
 }
 
 export interface ReviewReport {
@@ -132,8 +192,24 @@ export interface ReviewReport {
   refuted: RefutedFinding[];
   // Findings the repository's or the account's memory marks as accepted.
   remembered: RememberedEntry[];
+  // The team's learnings its tasks were given (ADR-0037); absent when none applied.
+  learnings?: LearningUse[];
+  // The tasks linked to the change that its tasks were given (ADR-0052);
+  // absent when none were looked up, empty when none are linked.
+  linkedTasks?: LinkedTaskUse[];
+  // The project documents' sections its tasks were given; absent when none were.
+  projectDocs?: ProjectDocUse[];
+  // Analyzer results its tasks were given as evidence (ADR-0042).
+  analyzerEvidence?: AnalyzerEvidenceUse[];
   // What the judge merged, dropped or recalibrated; absent when it did not run.
   judgement?: JudgeDecisions;
+  // Which findings a fix was asked for, and why one was not kept; absent
+  // when fixes were off (ADR-0058).
+  fixes?: FixSummary;
+  // What the change does, for its reviewers; absent when it was off or failed.
+  walkthrough?: Walkthrough;
+  // Each pre-merge check's outcome, in the order given; absent when none was given.
+  mergeChecks?: MergeCheckResult[];
   // With an earlier review: whether this run reviewed only what changed since.
   scope?: { mode: "incremental"; since: string } | { mode: "full"; reason: string };
   // Compared with the previous review of the same change, when there was one.
@@ -150,14 +226,35 @@ export interface ReviewReport {
   // ones stopped); "total": the whole limit, so later verification, judging
   // or relocation may have been skipped.
   spendLimit?: { usd: number; reached?: "review" | "total" };
+  // With an inline comment policy: the findings it holds back from inline
+  // comments, which the summary lists instead (ADR-0076).
+  inline?: InlineSelection;
   // When the caller supplied its version and configuration hash.
   provenance?: RunProvenance;
+  // The coding agent that ran the review tasks, when it was not ocra's own
+  // engine (ADR-0083); what ocra posts names it.
+  agent?: string;
+  // How the run came to its findings, in time (ADR-0081).
+  trace?: ReviewTrace;
   usage: Usage;
   warnings: string[];
 }
 
+export const REVIEW_STAGES = [
+  "select",
+  "bundle",
+  "plan",
+  "review",
+  "filter",
+  "verify",
+  "judge",
+  "fix",
+] as const;
+export type ReviewStage = (typeof REVIEW_STAGES)[number];
+
 export type ReviewEvent =
   | { type: "run_started"; runId: string; changeRequest: ChangeRequest }
+  | { type: "stage_started"; stage: ReviewStage }
   | { type: "files_selected"; selected: number; excluded: number; tier: RiskTier }
   // groups: each bundle's files, so a run resumed after this one was killed
   // keeps its bundles (ADR-0031).
@@ -173,12 +270,13 @@ export type ReviewEvent =
   // attempt: what a finished attempt read, searched for and answered.
   | { type: "task_progress"; taskId: string; message: string; attempt?: AttemptRecord }
   | { type: "finding"; taskId: string; finding: Finding }
-  // A reported finding the run did not keep: on a file outside the task's
-  // bundle. File and title only, so a later analysis can tell what was lost.
+  // A reported finding the run did not keep: on a file outside the files
+  // under review. File and title only, so a later analysis can tell what
+  // was lost.
   | {
       type: "finding_dropped";
       taskId: string;
-      reason: "outside_bundle";
+      reason: "outside_review";
       file: string;
       title: string;
     }
@@ -186,7 +284,36 @@ export type ReviewEvent =
   // of its inputs, so a later run can reuse them (--resume, ADR-0031).
   | { type: "task_reported"; taskId: string; key: string; findings: TaskFinding[] }
   | { type: "task_finished"; outcome: TaskOutcome }
-  | { type: "verification_finished"; checked: number; refuted: RefutedFinding[] }
+  | { type: "coverage_settled"; coverage: CoverageEntry[] }
+  // One per model call: together they are the run's usage.
+  | { type: "usage_reported"; usage: Usage }
+  // One per plain completion, for the run's trace (ADR-0081): which agent
+  // asked, the model that answered, how long it took and what it spent.
+  | {
+      type: "model_called";
+      agent: string;
+      model?: string;
+      ms: number;
+      usage: Usage;
+      failed?: true;
+    }
+  // One file's findings checked while tasks still run (ADR-0074). kept:
+  // with the verifier's answer; refuted and settled: ids. A settled finding
+  // is in the report as it is here, whatever the judge decides.
+  | {
+      type: "findings_verified";
+      file: string;
+      kept: Finding[];
+      refuted: string[];
+      settled: string[];
+    }
+  // recalibrated: critical findings Verify lowered (ADR-0088).
+  | {
+      type: "verification_finished";
+      checked: number;
+      refuted: RefutedFinding[];
+      recalibrated: Recalibration[];
+    }
   | { type: "judge_finished"; verdict: Verdict; judgement?: JudgeDecisions }
   | { type: "run_finished"; report: ReviewReport };
 

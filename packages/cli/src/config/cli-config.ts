@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type configSchema, effortSchema as effort } from "@open-cr-agent/cloud-contract";
 import {
   type CustomProvider,
   EFFORT_LEVELS,
@@ -17,7 +18,6 @@ import {
 import { isNotFound } from "@open-cr-agent/core/internal";
 import { z } from "zod";
 import { fetchRemoteConfig, type RemoteConfig } from "./remote.js";
-import { type configSchema, DEFAULT_RUNTIME, effort } from "./schema.js";
 import {
   type ListedSetting,
   layerSchema,
@@ -28,10 +28,11 @@ import {
 } from "./settings.js";
 
 const CONFIG_PATH = ".ocra/config.json";
+const DEFAULT_RUNTIME = "opencode";
 
 export type CliConfig = Omit<
   z.infer<typeof configSchema>,
-  "models" | "effort" | "providers" | "runtime"
+  "models" | "effort" | "providers" | "runtime" | "ultra"
 > & {
   runtime: string;
   models: ModelChains;
@@ -103,17 +104,21 @@ export async function loadConfigLayers(
 
 // The run's configuration from all its layers, earliest first: the
 // configuration's own, the account's settings (which only fill what those
-// leave out), then the command's --ultra. What needs the final settings is
+// leave out), then the command's flags. What needs the final settings is
 // checked here, after the last layer, so a chain the account adds is
 // checked like the repository's.
 export function resolveRunConfig(
-  from: { target: readonly SettingsLayer[]; account?: SettingsLayer; ultra?: boolean },
+  from: {
+    target: readonly SettingsLayer[];
+    account?: SettingsLayer;
+    flags?: SettingsLayer["settings"];
+  },
   warn?: (message: string) => void,
 ): ResolvedConfig {
   const resolved = resolveConfig([
     ...from.target,
     ...(from.account ? [from.account] : []),
-    ...(from.ultra ? [{ source: "flag" as const, settings: { ultra: true } }] : []),
+    ...(from.flags ? [{ source: "flag" as const, settings: from.flags }] : []),
   ]);
   const { config } = resolved;
   for (const model of unpriced(config.providers, [
@@ -194,9 +199,11 @@ function toProviders(
     Object.entries(declared).map(([id, p]) => [
       id,
       {
+        ...(p.type === "anthropic" ? { api: "anthropic" as const } : {}),
         baseUrl: p.baseUrl,
         ...(p.apiKeyEnv ? { apiKeyEnv: p.apiKeyEnv } : {}),
         ...(p.effort ? { effort: p.effort } : {}),
+        ...(p.toolCalls ? { toolCalls: p.toolCalls } : {}),
         models: Object.fromEntries(
           Object.entries(p.models).map(([model, price]) => [
             model,
@@ -204,6 +211,7 @@ function toProviders(
               input: price.input,
               output: price.output,
               ...(price.cachedInput === undefined ? {} : { cachedInput: price.cachedInput }),
+              ...(price.contextWindow === undefined ? {} : { contextWindow: price.contextWindow }),
             },
           ]),
         ),
@@ -226,6 +234,23 @@ export function agentChains(config: {
     if (setting?.models) chains[role] = setting.models;
   }
   return chains;
+}
+
+// The smallest context window declared for a model a chain names: what a
+// task must fit whichever model of its chain takes it.
+export function smallestContextWindow(
+  providers: Readonly<Record<string, CustomProvider>>,
+  chains: readonly (readonly string[] | undefined)[],
+): number | undefined {
+  const windows = chains
+    .flatMap((chain) => chain ?? [])
+    .flatMap((model) => {
+      const slash = model.indexOf("/");
+      const window =
+        providers[model.slice(0, slash)]?.models[model.slice(slash + 1)]?.contextWindow;
+      return window === undefined ? [] : [window];
+    });
+  return windows.length > 0 ? Math.min(...windows) : undefined;
 }
 
 // Models of declared providers, named in a chain, priced at 0 per token.

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { errorMessage, proxiedFetch } from "@open-cr-agent/core";
 import { classifyChange } from "../ceiling-run.js";
 import { type DatasetRecord, loadRecords } from "../dataset.js";
-import { exec } from "../exec.js";
+import { tryGit } from "../git.js";
 import { loadGolden } from "../golden.js";
 import {
   byLanguage,
@@ -21,6 +21,7 @@ import { renderImportSummary } from "../golden-import-summary.js";
 import { detectLicence, isLicenceSource } from "../licence.js";
 import { rootFiles } from "../repos.js";
 import { defaultOcraCommand } from "../reviewer.js";
+import { goldenImportFixes } from "./golden-import-fixes.js";
 import { CACHE_DIR, number, type Output, parse } from "./options.js";
 
 const DEFAULT_OUT = ".ocra/eval/aacr-golden-candidates";
@@ -38,7 +39,8 @@ export async function goldenImport(
   deps: ImportDeps = {},
 ): Promise<number> {
   const { values } = parse(argv);
-  if (values.from !== "aacr") throw new Error("golden-import needs --from aacr");
+  if (values.from === "fixes") return await goldenImportFixes(argv, out, err);
+  if (values.from !== "aacr") throw new Error("golden-import needs --from aacr or --from fixes");
   const limit = number(values.limit, "--limit") ?? 50;
   const seed = number(values.seed, "--seed") ?? 1;
   const maxChangeLines =
@@ -99,17 +101,17 @@ async function classifyCandidate(
     const { dir, reaches } = await classifyChange(candidate.instance, { reposDir, command });
     const { instance } = candidate;
     // Commit ids are hexadecimal (dataset schema), so none reads as an option.
-    const mergeBase = await exec("git", ["merge-base", instance.baseCommit, instance.headCommit], {
-      cwd: dir,
-    });
+    const mergeBase = await tryGit(dir, ["merge-base", instance.baseCommit, instance.headCommit]);
     if (mergeBase.exitCode !== 0) {
       return { rejected: `git merge-base failed: ${mergeBase.stderr.trim()}` };
     }
-    const date = await exec(
-      "git",
-      ["log", "-1", "--format=%cs", "--end-of-options", instance.headCommit],
-      { cwd: dir },
-    );
+    const date = await tryGit(dir, [
+      "log",
+      "-1",
+      "--format=%cs",
+      "--end-of-options",
+      instance.headCommit,
+    ]);
     if (date.exitCode !== 0) return { rejected: `git log failed: ${date.stderr.trim()}` };
     const licence = detectLicence(await rootFiles(dir, instance.headCommit, isLicenceSource));
     return verdictFor(candidate, reaches, {

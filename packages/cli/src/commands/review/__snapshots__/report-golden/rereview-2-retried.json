@@ -10,7 +10,7 @@
   },
   "tier": "trivial",
   "verdict": "approved_with_comments",
-  "summary": "2 finding(s): 0 critical, 2 warning, 0 suggestion.",
+  "summary": "",
   "coverage": [
     {
       "path": "a.ts",
@@ -132,6 +132,7 @@
     "mode": "incremental",
     "since": "15533b530281f92f61359255d505e701862ee8e7"
   },
+  "linkedTasks": [],
   "anchoring": {
     "byMethod": {
       "hunk": 2,
@@ -145,7 +146,7 @@
   },
   "provenance": {
     "ocraVersion": "<version>",
-    "promptHash": "b9dfa2581504f18c",
+    "promptHash": "32a9ae721cad405a",
     "configHash": "a8df404aed89c340",
     "sampling": {},
     "agents": {
@@ -172,6 +173,12 @@
       },
       "helper": {
         "tier": "light"
+      },
+      "writer": {
+        "tier": "standard"
+      },
+      "fixer": {
+        "tier": "standard"
       }
     }
   },

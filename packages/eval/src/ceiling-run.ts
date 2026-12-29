@@ -11,12 +11,13 @@ import {
   summarizeCeiling,
 } from "./ceiling.js";
 import { benchmarkEnv, exec } from "./exec.js";
+import { git } from "./git.js";
 import { untouchedPaths } from "./golden.js";
-import type { Dataset, Instance } from "./instance.js";
+import type { Instance, LocatedDataset } from "./instance.js";
 import { prepareRepository, UnavailableCommitError } from "./repos.js";
 
 export interface CeilingOptions {
-  dataset: Dataset;
+  dataset: LocatedDataset;
   outDir: string;
   reposDir: string;
   command: readonly string[];
@@ -73,27 +74,22 @@ export async function classifyChange(
   options: Pick<CeilingOptions, "reposDir" | "command" | "prepare">,
 ): Promise<ClassifiedChange> {
   const dir = await (options.prepare ?? prepareRepository)(options.reposDir, instance);
-  const preview = await plan(dir, instance, options.command);
-  const diff = await exec(
-    "git",
-    [
-      "-c",
-      "core.quotepath=true",
-      "diff",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--find-renames",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      "--end-of-options",
-      `${instance.baseCommit}...${instance.headCommit}`,
-      "--",
-    ],
-    { cwd: dir },
-  );
-  if (diff.exitCode !== 0) throw new Error(`git diff failed: ${diff.stderr.trim()}`);
-  const files = parseUnifiedDiff(diff.stdout);
+  const preview = await planChange(dir, instance, options.command);
+  const diff = await git(dir, [
+    "-c",
+    "core.quotepath=true",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--find-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--end-of-options",
+    `${instance.baseCommit}...${instance.headCommit}`,
+    "--",
+  ]);
+  const files = parseUnifiedDiff(diff);
   const untouched = untouchedPaths(instance, new Set(files.map((f) => f.newPath)));
   if (untouched.length > 0) {
     throw new Error(`the case names files the change does not touch: ${untouched.join(", ")}`);
@@ -101,10 +97,13 @@ export async function classifyChange(
   return { dir, reaches: classifyReferences(instance, preview, files), tier: preview.tier };
 }
 
-async function plan(
+// What `ocra review --plan` decides for the instance's change, as the eval
+// runs review it: without the repository's configuration.
+export async function planChange(
   dir: string,
   instance: Instance,
   command: readonly string[],
+  extraArgs: readonly string[] = [],
 ): Promise<CliPlanOutput> {
   const [bin, ...prefix] = command;
   if (!bin) throw new Error("ocra command is empty");
@@ -121,6 +120,7 @@ async function plan(
       instance.baseCommit,
       "--to",
       instance.headCommit,
+      ...extraArgs,
     ],
     { cwd: dir, timeoutMs: 5 * 60_000, env: benchmarkEnv() },
   );

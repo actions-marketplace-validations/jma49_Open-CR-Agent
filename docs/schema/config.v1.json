@@ -120,6 +120,209 @@
     "judge": {
       "type": "boolean"
     },
+    "showPreExisting": {
+      "type": "boolean"
+    },
+    "ultra": {
+      "type": "boolean"
+    },
+    "depth": {
+      "type": "string",
+      "enum": [
+        "quick",
+        "standard",
+        "deep"
+      ]
+    },
+    "minInlineSeverity": {
+      "type": "string",
+      "enum": [
+        "critical",
+        "warning",
+        "suggestion"
+      ]
+    },
+    "maxInlineComments": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "walkthrough": {
+      "type": "boolean"
+    },
+    "fixes": {
+      "type": "boolean"
+    },
+    "linkedTasks": {
+      "type": "boolean"
+    },
+    "guidelineScope": {
+      "type": "string",
+      "enum": [
+        "all",
+        "matched",
+        "reviewer"
+      ]
+    },
+    "trackers": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "jira": {
+          "type": "object",
+          "properties": {
+            "projects": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]{0,9}$"
+              }
+            },
+            "server": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "tokenEnv": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keyArgument": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "projects",
+            "server",
+            "tool",
+            "keyArgument"
+          ],
+          "additionalProperties": false
+        },
+        "tapd": {
+          "type": "object",
+          "properties": {
+            "workspace": {
+              "type": "string",
+              "pattern": "^\\d{1,20}$"
+            },
+            "server": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "tokenEnv": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "tools": {
+              "type": "object",
+              "properties": {
+                "story": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "bug": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "task": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            },
+            "keyArgument": {
+              "type": "string",
+              "minLength": 1
+            },
+            "arguments": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "workspace",
+            "server",
+            "tools",
+            "keyArgument"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "projectDocs": {
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "mergeChecks": {
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[\\w.:-]{1,64}$"
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "id",
+          "instruction"
+        ],
+        "additionalProperties": false
+      }
+    },
     "maxCostUsd": {
       "type": "number",
       "exclusiveMinimum": 0
@@ -155,6 +358,36 @@
         "botLogin": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "cloud": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "shareRepoName": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "learnings": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "requireReview": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "analyzers": {
+      "default": {},
+      "type": "object",
+      "properties": {
+        "semgrep": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -254,7 +487,9 @@
         "enum": [
           "verifier",
           "judge",
-          "helper"
+          "helper",
+          "writer",
+          "fixer"
         ]
       },
       "additionalProperties": {
@@ -310,7 +545,10 @@
         "properties": {
           "type": {
             "type": "string",
-            "const": "openai-compatible"
+            "enum": [
+              "openai-compatible",
+              "anthropic"
+            ]
           },
           "baseUrl": {
             "type": "string",
@@ -343,6 +581,11 @@
                   "type": "number",
                   "minimum": 0,
                   "maximum": 10000
+                },
+                "contextWindow": {
+                  "type": "integer",
+                  "minimum": 8000,
+                  "maximum": 10000000
                 }
               },
               "required": [
@@ -357,6 +600,13 @@
             "enum": [
               "openai",
               "openrouter"
+            ]
+          },
+          "toolCalls": {
+            "type": "string",
+            "enum": [
+              "api",
+              "text"
             ]
           }
         },

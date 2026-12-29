@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { coverageGaps, isBlocking, isIncompleteReview, unconfirmedCriticals } from "./report.js";
+import {
+  coverageGaps,
+  isBlocking,
+  isIncompleteReview,
+  unconfirmedCriticals,
+  whollyUnreviewedCount,
+} from "./report.js";
 
 describe("coverageGaps", () => {
   it("counts failed and unreviewed files and says when nothing was reviewed", () => {
@@ -15,7 +21,7 @@ describe("coverageGaps", () => {
     ).toEqual({
       notReviewed: 2,
       nothingReviewed: true,
-      incomplete: { step_cap: 0, stopped_early: 0 },
+      incomplete: { step_cap: 0, context_window: 0, stopped_early: 0 },
     });
     expect(
       coverageGaps({
@@ -50,21 +56,22 @@ describe("coverageGaps", () => {
   });
 
   it("counts files only partly reviewed as not reviewed, by how their task ended", () => {
-    expect(
-      coverageGaps({
-        coverage: [
-          { path: "a.ts", status: "incomplete", ended: "step_cap" },
-          { path: "b.ts", status: "incomplete", ended: "step_cap" },
-          { path: "c.ts", status: "incomplete", ended: "stopped_early" },
-          { path: "d.ts", status: "reviewed" },
-        ],
-        tasks: [{ status: "completed" }],
-      }),
-    ).toEqual({
-      notReviewed: 3,
-      nothingReviewed: false,
-      incomplete: { step_cap: 2, stopped_early: 1 },
+    const gaps = coverageGaps({
+      coverage: [
+        { path: "a.ts", status: "incomplete", ended: "step_cap" },
+        { path: "b.ts", status: "incomplete", ended: "step_cap" },
+        { path: "c.ts", status: "incomplete", ended: "stopped_early" },
+        { path: "e.ts", status: "incomplete", ended: "context_window" },
+        { path: "d.ts", status: "reviewed" },
+      ],
+      tasks: [{ status: "completed" }],
     });
+    expect(gaps).toEqual({
+      notReviewed: 4,
+      nothingReviewed: false,
+      incomplete: { step_cap: 2, context_window: 1, stopped_early: 1 },
+    });
+    expect(whollyUnreviewedCount(gaps)).toBe(0);
   });
 });
 

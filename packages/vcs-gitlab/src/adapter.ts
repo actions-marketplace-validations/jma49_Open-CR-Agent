@@ -1,17 +1,30 @@
-import { errorMessage, type FileDiff, OcraError, type ReviewReport } from "@open-cr-agent/core";
+import {
+  type ChangeCommit,
+  type CommitResult,
+  errorMessage,
+  type FileDiff,
+  type LinkedTask,
+  type MentionRef,
+  OcraError,
+  type ReviewReport,
+} from "@open-cr-agent/core";
 import {
   type Bot,
   type CodeSource,
   gitlabSuggestion,
   type History,
   type InlineFinding,
+  type MergeSource,
   type PlatformChangeRequest,
+  type PlatformCheck,
   type PlatformComment,
+  type PlatformDiscussion,
   PlatformReview,
   type PlatformThread,
   type PublishedFindings,
   type ReviewPlatform,
 } from "@open-cr-agent/vcs-platform";
+import { gitlabChecks, gitlabFailingOnBase } from "./checks.js";
 import {
   DEVELOPER,
   type GitLabApi,
@@ -20,6 +33,9 @@ import {
   type Note,
   type Position,
 } from "./client.js";
+import { gitlabBaseHead, gitlabCommit, gitlabPushBranch } from "./commit.js";
+import { gitlabDiscussion } from "./discussion.js";
+import { gitlabLinkedTasks } from "./tasks.js";
 
 export interface GitLabAdapterOptions {
   // The merge request's number in its project (iid, not the global id).
@@ -27,6 +43,7 @@ export interface GitLabAdapterOptions {
   api: GitLabApi;
   code: CodeSource;
   history?: History;
+  merge?: MergeSource;
   // The merge request as the diff under review was built from it. Without it
   // the adapter fetches the merge request itself, and a push in between would
   // publish the new head for the old diff.
@@ -48,6 +65,7 @@ export class GitLabAdapter extends PlatformReview {
       platform: new GitLabPlatform(options),
       code: options.code,
       ...(options.history ? { history: options.history } : {}),
+      ...(options.merge ? { merge: options.merge } : {}),
     });
   }
 }
@@ -103,6 +121,10 @@ class GitLabPlatform implements ReviewPlatform {
       throw new OcraError("VCS_API_FAILED", `GitLab did not say who last edited note ${id}`);
     }
     return editors.get(id);
+  }
+
+  linkedTasks(): Promise<LinkedTask[]> {
+    return gitlabLinkedTasks(this.options.api, this.options.iid);
   }
 
   async canWrite(login: string): Promise<boolean> {
@@ -182,6 +204,40 @@ class GitLabPlatform implements ReviewPlatform {
     return this.options.api.resolveDiscussion(this.options.iid, id);
   }
 
+  discussion(ref: MentionRef): Promise<PlatformDiscussion | undefined> {
+    return gitlabDiscussion(this.options.api, this.options.iid, ref);
+  }
+
+  async reply(discussion: PlatformDiscussion, body: string): Promise<void> {
+    if (discussion.replyTo === undefined) await this.options.api.createNote(this.options.iid, body);
+    else await this.options.api.replyToDiscussion(this.options.iid, discussion.replyTo, body);
+  }
+
+  commit(commit: ChangeCommit): Promise<CommitResult> {
+    return gitlabCommit(this.options.api, this.options.iid, commit);
+  }
+
+  baseHead(): Promise<string> {
+    return gitlabBaseHead(this.options.api, this.options.iid);
+  }
+
+  // GitLab's private commit address of the token's account.
+  async pushTarget() {
+    const target = await gitlabPushBranch(this.options.api, this.options.iid);
+    if ("refused" in target) return target;
+    const { id, username } = await this.options.api.currentUser();
+    const email = `${id}-${username}@users.noreply.${this.options.api.host}`;
+    return { ...target, author: { name: username, email } };
+  }
+
+  checks(sha: string): Promise<PlatformCheck[]> {
+    return gitlabChecks(this.options.api, this.options.iid, sha);
+  }
+
+  failingOnBase(): Promise<string[]> {
+    return gitlabFailingOnBase(this.options.api, this.options.iid);
+  }
+
   private remember(note: Note): void {
     this.ids.set(note.author.username, note.author.id);
     if (note.resolved_by) this.ids.set(note.resolved_by.username, note.resolved_by.id);
@@ -215,6 +271,7 @@ export function mergeRequestOf(mr: MergeRequest): MergeRequestSnapshot {
     baseSha: refs.start_sha,
     headSha: refs.head_sha,
     mergeBaseSha: refs.base_sha,
+    branch: mr.source_branch,
     ...(mr.author ? { author: mr.author.username } : {}),
   };
 }

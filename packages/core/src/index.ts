@@ -25,14 +25,30 @@ export type {
   CompletionRequest,
   CompletionResult,
   Effort,
+  FileSymbols,
   IncompleteEnding,
   ModelChains,
   ModelTier,
+  QuotaStop,
+  ReferenceIndex,
   ReviewContext,
   Sampling,
+  SymbolDefinition,
+  SymbolExtractor,
+  SymbolKind,
+  SymbolReference,
+  SyntaxChecker,
+  TaskToolset,
+  ToolDefinition,
   Usage,
 } from "./contracts.js";
-export { MODEL_TIERS } from "./contracts.js";
+export { MODEL_TIERS, SYMBOL_KINDS } from "./contracts.js";
+export { GUIDELINE_SCOPES, type GuidelineScope } from "./docs/guidelines.js";
+export {
+  PROJECT_DOC_LIMITS,
+  type ProjectDoc,
+  type ProjectDocUse,
+} from "./docs/project-docs.js";
 export type {
   AnchorMethod,
   ChangeRequest,
@@ -42,6 +58,7 @@ export type {
   Finding,
   FindingFix,
   FindingProvenance,
+  FindingRule,
   FindingStatus,
   Hunk,
   LineRange,
@@ -56,6 +73,8 @@ export type {
   Verification,
 } from "./domain.js";
 export {
+  CALL_FAILURES,
+  type CallFailure,
   CompletionError,
   errorMessage,
   isOcraError,
@@ -63,9 +82,20 @@ export {
   OcraError,
   type OcraErrorCode,
 } from "./errors.js";
+export { FIX_REJECTIONS, type FixRejection } from "./fix/check.js";
+export type { FixSummary } from "./fix/propose.js";
+export { parseJson } from "./json.js";
 export type { JudgeDecisions } from "./judge/judge.js";
+export type { Learning, LearningSource, LearningUse } from "./knowledge/learning.js";
 export type { SkippedCell, SkipReason } from "./matrix/matrix.js";
 export type { MemoryEntry, MemorySource, RememberedEntry } from "./memory/memory.js";
+export {
+  MERGE_CHECK_OUTCOMES,
+  type MergeCheck,
+  type MergeCheckOutcome,
+  type MergeCheckResult,
+} from "./merge-checks/merge-check.js";
+export { fetchFailure } from "./net/fetch-failure.js";
 export { type ProxyEnv, proxiedFetch } from "./net/proxied-fetch.js";
 export { AccessDeniedError } from "./pipeline/context.js";
 export type {
@@ -97,11 +127,17 @@ export type {
   OcraPlugin,
   PluginSummary,
   PostConfigureContext,
+  ProviderModel,
   RuntimeFactory,
   RuntimeOptions,
-  ToolDefinition,
   VcsFactory,
 } from "./plugin/types.js";
+export {
+  INLINE_HOLD_REASONS,
+  type InlineHoldReason,
+  type InlinePolicy,
+  type InlineSelection,
+} from "./report/inline.js";
 export {
   type OutputFinding,
   type OutputPriorFinding,
@@ -117,11 +153,28 @@ export {
   isBlocking,
   isIncompleteReview,
   isUnfinished,
+  REVIEW_STAGES,
   type ReviewEvent,
   type ReviewReport,
+  type ReviewStage,
   type TaskOutcome,
   type TaskStatus,
 } from "./report/report.js";
+export {
+  FINDING_FATES,
+  type FindingFate,
+  type ReviewTrace,
+  type TraceAttempt,
+  type TraceCall,
+  type TraceFinding,
+  type TraceStage,
+  type TraceTask,
+} from "./report/trace.js";
+export {
+  isOptionalContext,
+  OPTIONAL_CONTEXT,
+  type OptionalContext,
+} from "./review/context-sources.js";
 export type { ReviewerDefinition, ReviewerScope } from "./review/reviewer.js";
 export { REVIEW_TOOLS, type ReviewToolName } from "./review/tools.js";
 export type { Language } from "./rules/languages.js";
@@ -133,7 +186,12 @@ export {
   exploredBy,
   MAX_AGENT_STEPS,
   RESUME_MESSAGE,
+  type TaskAttempt,
   type ToolUse,
+  WRAP_UP_MESSAGE,
+  WRAP_UP_STEPS,
+  WRAP_UP_TOOLS,
+  type WrapUpOutcome,
   withoutSecrets,
 } from "./runtime/attempt.js";
 export { ChainRunner, type ModelAttempts } from "./runtime/chain-runner.js";
@@ -143,10 +201,43 @@ export {
   effortCapability,
   thinkingBudget,
 } from "./runtime/effort-capability.js";
+export type { RateLimits } from "./runtime/failback.js";
 export { type ModelRef, parseModel } from "./runtime/models.js";
-export { parseQuotaError, type QuotaError } from "./runtime/quota.js";
-export { reviewTools } from "./runtime/tools.js";
+export { MAX_QUOTA_WAIT_MS, parseQuotaError, type QuotaError } from "./runtime/quota.js";
+export {
+  parseTextToolCalls,
+  type TextToolCall,
+  textToolInstructions,
+  textToolResults,
+} from "./runtime/text-tools.js";
+export { readTools, reviewTools } from "./runtime/tools.js";
+export type { ChangeAnalyzer, SourceFile } from "./sarif/analyze.js";
+export type { AnalyzerEvidenceUse } from "./sarif/evidence.js";
 export { parseSarifLog, SarifError, type SarifLog } from "./sarif/schema.js";
 export type { ExclusionReason, SelectionPolicy } from "./select/select.js";
-export type { VcsAdapter } from "./vcs.js";
-export type { RefutedFinding } from "./verify/verify.js";
+export {
+  LINKED_TASK_LIMITS,
+  type LinkedTask,
+  type LinkedTaskUse,
+  TASK_TRACKERS,
+  type TaskSource,
+  type TaskState,
+  type TaskTracker,
+} from "./task/linked-task.js";
+export { clip, squeeze } from "./text.js";
+export { estimateTokens } from "./tokens.js";
+export type {
+  ChangeChecks,
+  ChangeCommit,
+  ChangeConflicts,
+  CommitResult,
+  ConflictedFile,
+  FailedCheck,
+  Mention,
+  MentionRef,
+  RoundNote,
+  RoundNoteItem,
+  VcsAdapter,
+} from "./vcs.js";
+export type { Recalibration, RefutedFinding } from "./verify/verify.js";
+export type { Walkthrough } from "./walkthrough/walkthrough.js";

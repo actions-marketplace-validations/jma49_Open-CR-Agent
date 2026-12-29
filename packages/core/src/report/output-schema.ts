@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { EFFORT_LEVELS } from "../agent/settings.js";
-import { INCOMPLETE_ENDINGS, MODEL_TIERS } from "../contracts.js";
+import { INCOMPLETE_ENDINGS, MODEL_TIERS, QUOTA_STOPS } from "../contracts.js";
 import {
   anchorMethodSchema,
   riskTierSchema,
@@ -8,9 +8,13 @@ import {
   verdictSchema,
   verificationSchema,
 } from "../domain.js";
+import { FIX_REJECTIONS } from "../fix/check.js";
 import { skipReasonSchema } from "../matrix/matrix.js";
 import { memoryEntrySchema } from "../memory/memory.js";
+import { MERGE_CHECK_OUTCOMES } from "../merge-checks/merge-check.js";
 import { exclusionReasonSchema } from "../select/select.js";
+import { TASK_TRACKERS } from "../task/linked-task.js";
+import { inlineSelectionSchema } from "./inline.js";
 import { taskStatusSchema } from "./report.js";
 
 // The published shape of a review: `--format json` and a session's
@@ -85,8 +89,10 @@ const outputFindingSchema = z.strictObject({
   suggestion: z.string().exactOptional(),
   fix: fixSchema.exactOptional(),
   evidence: z.array(z.string()),
+  rule: z.strictObject({ kind: z.enum(["rule", "learning"]), id: z.string() }).exactOptional(),
   code: z.string(),
   lowConfidence: z.literal(true).exactOptional(),
+  preExisting: z.literal(true).exactOptional(),
   provenance: z
     .strictObject({ task: z.string(), model: z.string().exactOptional() })
     .exactOptional(),
@@ -135,12 +141,16 @@ export const taskOutcomeSchema = z.strictObject({
   files: z.array(z.string()),
   status: taskStatusSchema,
   error: z.string().exactOptional(),
+  // Every model the task could use was out of quota.
+  quota: z.enum(QUOTA_STOPS).exactOptional(),
   ended: z.enum(INCOMPLETE_ENDINGS).exactOptional(),
   findings: z.int().nonnegative(),
   durationMs: z.number(),
   usage: usageSchema,
   // Taken from this earlier run (--resume): usage is what that run paid.
   reusedFrom: z.string().exactOptional(),
+  // The agent ended without task_done and was given the wrap-up turn.
+  wrapUp: z.strictObject({ findings: z.int().nonnegative() }).exactOptional(),
 });
 
 export const skippedCellSchema = z.strictObject({
@@ -185,6 +195,7 @@ const provenanceSchema = z.strictObject({
   rules: z
     .array(
       z.strictObject({
+        id: z.string().exactOptional(),
         path: z.array(z.string()),
         rule: z.string(),
         source: z.enum(["repository", "shared", "account", "plugin"]).exactOptional(),
@@ -209,7 +220,74 @@ export const reportOutputSchema = z.strictObject({
   remembered: z.array(
     memoryEntrySchema.extend({ source: z.enum(["repository", "account"]).exactOptional() }),
   ),
+  learnings: z
+    .array(
+      z.strictObject({
+        id: z.string(),
+        title: z.string(),
+        critical: z.boolean(),
+        source: z
+          .strictObject({ kind: z.string(), ref: z.string().exactOptional() })
+          .exactOptional(),
+        bundles: z.array(z.string()),
+      }),
+    )
+    .exactOptional(),
+  projectDocs: z
+    .array(z.strictObject({ path: z.string(), heading: z.string(), bundles: z.array(z.string()) }))
+    .exactOptional(),
+  linkedTasks: z
+    .array(
+      z.strictObject({
+        tracker: z.enum(TASK_TRACKERS),
+        key: z.string(),
+        url: z.string().exactOptional(),
+        title: z.string(),
+        state: z.enum(["open", "closed"]).exactOptional(),
+        labels: z.array(z.string()),
+        cut: z.boolean(),
+      }),
+    )
+    .exactOptional(),
+  analyzerEvidence: z
+    .array(
+      z.strictObject({
+        tool: z.string(),
+        version: z.string().exactOptional(),
+        results: z.int().nonnegative(),
+        bundles: z.array(z.string()),
+      }),
+    )
+    .exactOptional(),
   judgement: judgeDecisionsSchema.exactOptional(),
+  fixes: z
+    .strictObject({
+      asked: z.int().nonnegative(),
+      proposed: z.int().nonnegative(),
+      rejected: z.array(
+        z.strictObject({ fingerprint: z.string(), reason: z.enum(FIX_REJECTIONS) }),
+      ),
+    })
+    .exactOptional(),
+  walkthrough: z
+    .strictObject({
+      overview: z.string(),
+      groups: z.array(
+        z.strictObject({ title: z.string(), files: z.array(z.string()), note: z.string() }),
+      ),
+      diagram: z.string().exactOptional(),
+    })
+    .exactOptional(),
+  mergeChecks: z
+    .array(
+      z.strictObject({
+        id: z.string(),
+        instruction: z.string(),
+        outcome: z.enum(MERGE_CHECK_OUTCOMES),
+        reason: z.string(),
+      }),
+    )
+    .exactOptional(),
   rereview: z
     .strictObject({
       fixed: priorList,
@@ -226,6 +304,7 @@ export const reportOutputSchema = z.strictObject({
   spendLimit: z
     .strictObject({ usd: z.number(), reached: z.enum(["review", "total"]).exactOptional() })
     .exactOptional(),
+  inline: inlineSelectionSchema.exactOptional(),
   provenance: provenanceSchema.exactOptional(),
   usage: usageSchema,
   warnings: z.array(z.string()),

@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CONFIG_SCHEMA_ID, configJsonSchema } from "@open-cr-agent/cloud-contract";
 import { afterEach, describe, expect, it } from "vitest";
-import { ConfigError, loadConfig } from "./cli-config.js";
-import { CONFIG_SCHEMA_ID, configJsonSchema } from "./schema.js";
+import { ConfigError, loadConfig, smallestContextWindow } from "./cli-config.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -32,9 +32,13 @@ describe("loadConfig", () => {
       plugins: [],
       reviewers: {},
       github: {},
+      learnings: {},
+      analyzers: {},
+      cloud: {},
       rules: [],
       pluginSettings: {},
       providers: {},
+      trackers: {},
     });
   });
 
@@ -48,12 +52,20 @@ describe("loadConfig", () => {
             type: "openai-compatible",
             baseUrl: "https://llm.example.com/v1",
             apiKeyEnv: "GATEWAY_API_KEY",
-            models: { "qwen3-coder": { input: 0.5, output: 2, cachedInput: 0.1 } },
+            models: {
+              "qwen3-coder": { input: 0.5, output: 2, cachedInput: 0.1, contextWindow: 32_000 },
+            },
           },
           local: {
             type: "openai-compatible",
             baseUrl: "http://127.0.0.1:8000/v1",
             models: { free: { input: 0, output: 0 } },
+          },
+          claude: {
+            type: "anthropic",
+            baseUrl: "https://api.anthropic.com",
+            apiKeyEnv: "ANTHROPIC_API_KEY",
+            models: { "claude-opus-5-5": { input: 4, output: 20, cachedInput: 0.2 } },
           },
         },
       }),
@@ -63,9 +75,17 @@ describe("loadConfig", () => {
       gateway: {
         baseUrl: "https://llm.example.com/v1",
         apiKeyEnv: "GATEWAY_API_KEY",
-        models: { "qwen3-coder": { input: 0.5, output: 2, cachedInput: 0.1 } },
+        models: {
+          "qwen3-coder": { input: 0.5, output: 2, cachedInput: 0.1, contextWindow: 32_000 },
+        },
       },
       local: { baseUrl: "http://127.0.0.1:8000/v1", models: { free: { input: 0, output: 0 } } },
+      claude: {
+        api: "anthropic",
+        baseUrl: "https://api.anthropic.com",
+        apiKeyEnv: "ANTHROPIC_API_KEY",
+        models: { "claude-opus-5-5": { input: 4, output: 20, cachedInput: 0.2 } },
+      },
     });
     expect(warnings).toEqual([
       "local/free has a price of 0: reported cost and --max-cost-usd do not count its tokens",
@@ -83,7 +103,11 @@ describe("loadConfig", () => {
     [{ baseUrl: "https://llm.example.com/{env:GEMINI_API_KEY}/v1" }, "must not contain { or }"],
     [{ models: {} }, "must list at least one model"],
     [{ models: { m: { input: 1 } } }, "output"],
-    [{ type: "anthropic" }, "type"],
+    [{ type: "gemini" }, "type"],
+    [{ type: "anthropic", effort: "openrouter" }, "openai-compatible provider only"],
+    [{ type: "anthropic", toolCalls: "text" }, "openai-compatible provider only"],
+    [{ toolCalls: "inline" }, "toolCalls"],
+    [{ models: { m: { input: 1, output: 2, contextWindow: 2_000 } } }, "contextWindow"],
   ])("refuses a provider with %j", async (change, message) => {
     const provider = {
       type: "openai-compatible",
@@ -154,6 +178,28 @@ describe("loadConfig", () => {
     );
   });
 
+  it("refuses a provider or tracker address that is not a URL as invalid configuration", async () => {
+    const provider = {
+      type: "openai-compatible",
+      baseUrl: "llm",
+      models: { m: { input: 1, output: 2 } },
+    };
+    const tracker = {
+      projects: ["OCRA"],
+      server: { url: "jira" },
+      tool: "get",
+      keyArgument: "key",
+    };
+    for (const [config, path] of [
+      [{ providers: { gateway: provider } }, "providers.gateway.baseUrl"],
+      [{ trackers: { jira: tracker } }, "trackers.jira.server.url"],
+    ] as const) {
+      const load = loadConfig(root(JSON.stringify(config)), {});
+      await expect(load).rejects.toThrow(ConfigError);
+      await expect(load).rejects.toThrow(`Invalid URL\n  → at ${path}`);
+    }
+  });
+
   it("refuses a timeout longer than a timer keeps, and takes the longest it keeps", async () => {
     for (const key of ["taskTimeoutMinutes", "runTimeoutMinutes"]) {
       await expect(loadConfig(root(`{"${key}":99999}`), {})).rejects.toThrow(
@@ -161,6 +207,16 @@ describe("loadConfig", () => {
       );
       expect(await loadConfig(root(`{"${key}":35791}`), {})).toMatchObject({ [key]: 35791 });
     }
+  });
+
+  it("reads pre-merge checks, and refuses two with one id", async () => {
+    const check = { id: "notes", instruction: " Say who is affected. " };
+    expect(await loadConfig(root(JSON.stringify({ mergeChecks: [check] })), {})).toMatchObject({
+      mergeChecks: [{ id: "notes", instruction: "Say who is affected." }],
+    });
+    await expect(
+      loadConfig(root(JSON.stringify({ mergeChecks: [check, check] })), {}),
+    ).rejects.toThrow("each check needs its own id");
   });
 });
 
@@ -189,5 +245,28 @@ describe("configJsonSchema", () => {
     await expect(loadConfig(root(JSON.stringify({ runtime: "" })), {})).rejects.toThrow(
       ConfigError,
     );
+  });
+});
+
+describe("smallestContextWindow", () => {
+  const providers = {
+    corp: {
+      baseUrl: "https://llm.example.com/v1",
+      models: {
+        small: { input: 0, output: 0, contextWindow: 16_000 },
+        large: { input: 0, output: 0, contextWindow: 128_000 },
+        plain: { input: 0, output: 0 },
+      },
+    },
+  };
+
+  it("is the smallest window declared for a model a chain names", () => {
+    const chains = [["corp/large", "corp/plain"], ["corp/small"], undefined];
+    expect(smallestContextWindow(providers, chains)).toBe(16_000);
+    expect(smallestContextWindow(providers, [["corp/large"]])).toBe(128_000);
+  });
+
+  it("is none when no named model declares one", () => {
+    expect(smallestContextWindow(providers, [["corp/plain", "openai/gpt"]])).toBeUndefined();
   });
 });

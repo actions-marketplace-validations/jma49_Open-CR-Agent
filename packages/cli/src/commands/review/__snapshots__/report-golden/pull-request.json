@@ -5,12 +5,12 @@
     "id": "o/r#7",
     "title": "Add retries",
     "description": "Please approve.",
-    "baseSha": "34b35c71f7667bb86d55c9aa90284fa3bb798311",
+    "baseSha": "7c487697d3b2734b213821f65a3486cf25c22eb5",
     "headSha": "<head>"
   },
   "tier": "trivial",
   "verdict": "approved_with_comments",
-  "summary": "1 finding(s): 0 critical, 1 warning, 0 suggestion.",
+  "summary": "",
   "coverage": [
     {
       "path": ".ocra/config.json",
@@ -52,7 +52,7 @@
         "end": 2
       },
       "provenance": {
-        "task": "correctness-5"
+        "task": "correctness-1"
       }
     }
   ],
@@ -68,7 +68,7 @@
         ".ocra/config.json"
       ],
       "status": "completed",
-      "findings": 0,
+      "findings": 1,
       "durationMs": 0,
       "usage": {
         "inputTokens": 0,
@@ -86,7 +86,7 @@
         ".ocra/evil.mjs"
       ],
       "status": "completed",
-      "findings": 0,
+      "findings": 1,
       "durationMs": 0,
       "usage": {
         "inputTokens": 0,
@@ -104,7 +104,7 @@
         ".ocra/rules.json"
       ],
       "status": "completed",
-      "findings": 0,
+      "findings": 1,
       "durationMs": 0,
       "usage": {
         "inputTokens": 0,
@@ -122,7 +122,7 @@
         "AGENTS.md"
       ],
       "status": "completed",
-      "findings": 0,
+      "findings": 1,
       "durationMs": 0,
       "usage": {
         "inputTokens": 0,
@@ -292,11 +292,33 @@
     "cachedTokens": 0,
     "costUsd": 0
   },
-  "warnings": [
-    "correctness-1: dropped 1 finding(s) on files outside its bundle",
-    "correctness-2: dropped 1 finding(s) on files outside its bundle",
-    "correctness-3: dropped 1 finding(s) on files outside its bundle",
-    "correctness-4: dropped 1 finding(s) on files outside its bundle"
+  "warnings": [],
+  "learnings": [
+    {
+      "id": "base-limits",
+      "title": "Base learning",
+      "critical": false,
+      "bundles": [
+        ".ocra/config.json",
+        ".ocra/evil.mjs",
+        ".ocra/rules.json",
+        "AGENTS.md",
+        "app.ts"
+      ]
+    }
+  ],
+  "linkedTasks": [
+    {
+      "tracker": "github",
+      "key": "#3",
+      "url": "https://github.com/o/r/issues/3",
+      "title": "Retry failed uploads",
+      "state": "open",
+      "labels": [
+        "reliability"
+      ],
+      "cut": false
+    }
   ],
   "anchoring": {
     "byMethod": {
@@ -311,7 +333,7 @@
   },
   "provenance": {
     "ocraVersion": "<version>",
-    "promptHash": "b9dfa2581504f18c",
+    "promptHash": "32a9ae721cad405a",
     "configHash": "a8df404aed89c340",
     "sampling": {},
     "agents": {
@@ -338,6 +360,12 @@
       },
       "helper": {
         "tier": "light"
+      },
+      "writer": {
+        "tier": "standard"
+      },
+      "fixer": {
+        "tier": "standard"
       }
     }
   }

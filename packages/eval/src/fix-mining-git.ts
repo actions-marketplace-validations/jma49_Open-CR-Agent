@@ -1,0 +1,74 @@
+import { type FixCommit, fixedFiles, MAX_FIX_FILES } from "@open-cr-agent/vcs-local/internal";
+import {
+  claimsFrom,
+  type IntroducingCommit,
+  type MinedClaim,
+  parseBlame,
+  rewrittenRanges,
+} from "./fix-mining.js";
+import { git } from "./git.js";
+
+// The git half of fix mining. Every call reads objects only (log, diff,
+// blame, show): nothing is checked out and nothing from the repository runs.
+// Commit ids reach git only after the hex check of its own output.
+
+const SHA = /^[0-9a-f]{40}$/;
+// What one fix blames: the introduced lines it rewrote, as claims, or the
+// reason it was skipped.
+export async function blameFix(
+  dir: string,
+  fix: FixCommit,
+): Promise<{ claims: MinedClaim[] } | { skipped: string }> {
+  const parent = `${fix.sha}^`;
+  const names = await fixedFiles(dir, fix.sha);
+  if (names.length === 0) return { skipped: "no source file" };
+  if (names.length > MAX_FIX_FILES) return { skipped: `more than ${MAX_FIX_FILES} source files` };
+  const claims: MinedClaim[] = [];
+  for (const file of names) {
+    const diff = await git(dir, [
+      "diff",
+      "-U0",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-renames",
+      parent,
+      fix.sha,
+      "--",
+      file,
+    ]);
+    for (const range of rewrittenRanges(diff)) {
+      const blame = await git(dir, [
+        "blame",
+        "--porcelain",
+        "-L",
+        `${range.start},${range.start + range.count - 1}`,
+        parent,
+        "--",
+        file,
+      ]);
+      claims.push(...claimsFrom(fix, parseBlame(blame, file)));
+    }
+  }
+  return { claims };
+}
+
+// Undefined for a root or merge commit: neither is one reviewable change.
+export async function introducingCommit(
+  dir: string,
+  sha: string,
+): Promise<IntroducingCommit | undefined> {
+  if (!SHA.test(sha)) return undefined;
+  const [parents = "", subject = "", date = ""] = (
+    await git(dir, ["show", "-s", "--format=%P%x00%s%x00%cs", sha])
+  )
+    .trim()
+    .split("\0");
+  const parent = parents.split(" ").filter(Boolean);
+  if (parent.length !== 1 || !SHA.test(parent[0] ?? "")) return undefined;
+  const numstat = await git(dir, ["diff", "--numstat", "--no-renames", `${sha}^`, sha]);
+  const changedLines = numstat
+    .split("\n")
+    .map((row) => row.split("\t"))
+    .reduce((sum, [added, deleted]) => sum + (Number(added) || 0) + (Number(deleted) || 0), 0);
+  return { sha, parent: parent[0] as string, subject, date, changedLines };
+}

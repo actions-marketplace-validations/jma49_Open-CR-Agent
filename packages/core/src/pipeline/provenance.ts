@@ -5,10 +5,11 @@ import type { AgentRuntime, AppliedSampling, Sampling } from "../contracts.js";
 import { shortHash } from "../hash.js";
 import { JUDGE_SYSTEM_PROMPT } from "../judge/prompt.js";
 import type { AgentProvenance, RuleProvenance, RunProvenance } from "../report/provenance.js";
-import { PLAN_SYSTEM_PROMPT } from "../review/plan-phase.js";
+import { PLAN_INSTRUCTIONS } from "../review/plan-phase.js";
 import { buildReviewPrompt } from "../review/prompt.js";
 import type { ReviewerDefinition } from "../review/reviewer.js";
-import type { SourcedRule } from "../rules/repo-rules.js";
+import type { IdentifiedRule } from "../rules/rule-ids.js";
+import { compareText } from "../text.js";
 import { VERIFY_SYSTEM_PROMPT } from "../verify/prompt.js";
 
 // Supplied by the caller; the review adds the prompt hash and what the
@@ -33,7 +34,7 @@ function canonicalJson(value: unknown): string {
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>)
       .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      .sort(([a], [b]) => compareText(a, b));
     return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
@@ -50,12 +51,12 @@ export function promptHash(
   const reviewerPrompts = reviewers
     .filter((r) => overrides[r.id]?.enabled !== false)
     .map((r) => [r.id, reviewerSystemPrompt(r)])
-    .sort(([a], [b]) => ((a as string) < (b as string) ? -1 : 1));
+    .sort(([a], [b]) => compareText(a as string, b as string));
   return stableHash({
     reviewers: Object.fromEntries(reviewerPrompts),
     helpers: {
       grouping: GROUPING_SYSTEM_PROMPT,
-      plan: PLAN_SYSTEM_PROMPT,
+      plan: PLAN_INSTRUCTIONS,
       relocate: RELOCATE_SYSTEM_PROMPT,
       verify: VERIFY_SYSTEM_PROMPT,
       judge: JUDGE_SYSTEM_PROMPT,
@@ -114,7 +115,7 @@ export function runProvenance(
   reviewers: readonly ReviewerDefinition[],
   agents: readonly ResolvedAgent[],
   overrides?: ReviewerOverrides,
-  rules: readonly SourcedRule[] = [],
+  rules: readonly IdentifiedRule[] = [],
 ): RunProvenance {
   return {
     ocraVersion: input.ocraVersion,
@@ -129,8 +130,9 @@ export function runProvenance(
   };
 }
 
-function ruleProvenance({ path, rule, source }: SourcedRule): RuleProvenance {
+function ruleProvenance({ id, path, rule, source }: IdentifiedRule): RuleProvenance {
   return {
+    id,
     path: typeof path === "string" ? [path] : [...path],
     rule,
     ...(source ? { source } : {}),

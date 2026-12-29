@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AgentTaskSpec, OcraPlugin } from "@open-cr-agent/core";
+import type { AgentEvent, AgentRuntime, AgentTaskSpec, OcraPlugin } from "@open-cr-agent/core";
 import { scratchRepos } from "@open-cr-agent/test-support";
 
 // A change request whose head tries to take over its own review, and fake
@@ -23,8 +23,12 @@ export function changeRequestFixture(baseConfig?: object) {
   const upstream = repos.create();
   writeFileSync(join(upstream.dir, "app.ts"), "export const limit = 10;\n");
   writeFileSync(join(upstream.dir, "AGENTS.md"), "Base guidelines: check limits.\n");
+  mkdirSync(join(upstream.dir, ".ocra", "learnings"), { recursive: true });
+  writeFileSync(
+    join(upstream.dir, ".ocra", "learnings", "base-limits.md"),
+    '---\ntitle: Base learning\npaths: ["**"]\ncreated: 2026-11-21\n---\nLimits must be positive.\n',
+  );
   if (baseConfig) {
-    mkdirSync(join(upstream.dir, ".ocra"));
     writeFileSync(join(upstream.dir, ".ocra", "config.json"), JSON.stringify(baseConfig));
   }
   upstream.git("add", "-A");
@@ -65,6 +69,30 @@ export function changeRequestFixture(baseConfig?: object) {
   return { clone: clone.dir, base, head, marker };
 }
 
+// The issue pull request 7 closes.
+const linkedIssue = {
+  repository: {
+    pullRequest: {
+      headRefName: "feature",
+      closingIssuesReferences: {
+        nodes: [
+          {
+            number: 3,
+            title: "Retry failed uploads",
+            body: "Uploads that fail with a 5xx are retried up to the configured count.",
+            state: "OPEN",
+            url: "https://github.com/o/r/issues/3",
+            repository: { nameWithOwner: "o/r" },
+            labels: { nodes: [{ name: "reliability" }] },
+            parent: null,
+            subIssues: { nodes: [] },
+          },
+        ],
+      },
+    },
+  },
+};
+
 // GitHub's API for pull request 7 of o/r, recording what ocra sends.
 export function fakeGitHub(base: string, head: string, comments: unknown[] = []) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
@@ -93,6 +121,7 @@ export function fakeGitHub(base: string, head: string, comments: unknown[] = [])
     if (url.endsWith("/graphql")) {
       const query = (JSON.parse(init?.body as string) as { query: string }).query;
       if (query.includes("node(id: $id)")) return json({ data: { node: { editor: null } } });
+      if (query.includes("closingIssuesReferences")) return json({ data: linkedIssue });
     }
     return json({});
   }) as typeof fetch;
@@ -100,7 +129,12 @@ export function fakeGitHub(base: string, head: string, comments: unknown[] = [])
 }
 
 // GitLab's API for merge request 7 of project o/r, recording what ocra sends.
-export function fakeGitLab(base: string, head: string, api = "https://gitlab.com/api/v4") {
+export function fakeGitLab(
+  base: string,
+  head: string,
+  api = "https://gitlab.com/api/v4",
+  mergeBase = base,
+) {
   const calls: { method: string; url: string; body?: unknown }[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -134,7 +168,8 @@ export function fakeGitLab(base: string, head: string, api = "https://gitlab.com
         web_url: "https://gitlab.com/o/r/-/merge_requests/7",
         source_project_id: 1,
         target_project_id: 1,
-        diff_refs: { base_sha: base, start_sha: base, head_sha: head },
+        source_branch: "feature",
+        diff_refs: { base_sha: mergeBase, start_sha: base, head_sha: head },
       });
     }
     if (method === "GET") return json([]);
@@ -145,27 +180,77 @@ export function fakeGitLab(base: string, head: string, api = "https://gitlab.com
 
 // A runtime whose every task reports one warning on app.ts, its body
 // ending in a quick action.
-export const warningRuntime: OcraPlugin = {
-  name: "runtime-opencode",
-  configure(ctx) {
-    ctx.registerRuntime("opencode", () => ({
-      name: "fake",
-      async *runTask(spec: AgentTaskSpec): AsyncIterable<AgentEvent> {
-        yield {
-          type: "finding",
-          taskId: spec.taskId,
-          finding: {
-            category: "correctness",
-            severity: "warning",
-            file: "app.ts",
-            existingCode: "export const retries = -1;",
-            title: "Negative retries",
-            body: "Never retries.\n/merge",
-            evidence: [],
-          },
-        };
-        yield { type: "done", taskId: spec.taskId };
-      },
-    }));
-  },
+export const warningRuntime: OcraPlugin = fakeRuntime();
+
+// The same, with plain completions: the writer's walkthrough, the verifier
+// confirming the finding, and a judge that changes nothing.
+export const walkthroughRuntime: OcraPlugin = fakeRuntime(async (request) => {
+  const answers: Record<string, unknown> = {
+    writer: {
+      overview: "Sets the retry count from the configuration.",
+      groups: [{ title: "Retries", files: ["app.ts"], note: "Replaces the limit with retries." }],
+      diagram:
+        "sequenceDiagram\nparticipant App\nparticipant Config\nApp->>Config: read retries\nConfig-->>App: -1",
+    },
+    verifier: [{ index: 0, verdict: "confirmed", reason: "retries is negative" }],
+  };
+  return { text: JSON.stringify(answers[request.agent ?? ""] ?? {}), usage: NO_USAGE };
+});
+
+// The same, with a fixer that proposes a fix for the finding's line.
+export const fixerRuntime: OcraPlugin = fakeRuntime(async (request) => {
+  const answers: Record<string, unknown> = {
+    verifier: [{ index: 0, verdict: "confirmed", reason: "retries is negative" }],
+    fixer: [{ index: 0, replacement: "export const retries = 3;" }],
+  };
+  return { text: JSON.stringify(answers[request.agent ?? ""] ?? {}), usage: NO_USAGE };
+});
+
+// A runtime that judges the base's pre-merge checks: one met, one not.
+export const mergeChecksRuntime: OcraPlugin = fakeRuntime(async (request) => {
+  const checks = request.system.includes("pre-merge checks")
+    ? {
+        checks: [
+          { id: "limits", outcome: "failed", reason: "app.ts sets the retry count to -1." },
+          { id: "notes", outcome: "passed", reason: "The description says what changed." },
+        ],
+      }
+    : {};
+  return { text: JSON.stringify(checks), usage: NO_USAGE };
+});
+
+const NO_USAGE = {
+  inputTokens: 0,
+  outputTokens: 0,
+  reasoningTokens: 0,
+  cachedTokens: 0,
+  costUsd: 0,
 };
+
+function fakeRuntime(complete?: AgentRuntime["complete"]): OcraPlugin {
+  return {
+    name: "runtime-opencode",
+    configure(ctx) {
+      ctx.registerRuntime("opencode", () => ({
+        name: "fake",
+        ...(complete ? { complete } : {}),
+        async *runTask(spec: AgentTaskSpec): AsyncIterable<AgentEvent> {
+          yield {
+            type: "finding",
+            taskId: spec.taskId,
+            finding: {
+              category: "correctness",
+              severity: "warning",
+              file: "app.ts",
+              existingCode: "export const retries = -1;",
+              title: "Negative retries",
+              body: "Never retries.\n/merge",
+              evidence: [],
+            },
+          };
+          yield { type: "done", taskId: spec.taskId };
+        },
+      }));
+    },
+  };
+}

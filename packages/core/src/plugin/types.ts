@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { AgentRuntime, ModelChains, ReviewContext, Sampling } from "../contracts.js";
+import type { AgentRuntime, ModelChains, Sampling, ToolDefinition } from "../contracts.js";
 import type { ReviewEvent } from "../report/report.js";
 import type { ReviewerDefinition } from "../review/reviewer.js";
 import type { RepoRule } from "../rules/repo-rules.js";
@@ -22,19 +22,27 @@ export interface RuntimeOptions {
   sampling?: Sampling;
 }
 
-// A model provider reached through an OpenAI-compatible API: a self-hosted
-// server or a company gateway.
+// A model provider declared in configuration: a self-hosted server, a
+// company gateway or a model maker's own API.
 export interface CustomProvider {
+  // The protocol the endpoint speaks: OpenAI's chat completions (default),
+  // under `baseUrl`/chat/completions, or Anthropic's Messages, under
+  // `baseUrl`/v1/messages.
+  api?: "openai" | "anthropic";
   baseUrl: string;
   // The environment variable that holds the key; the key itself never
   // appears in configuration.
   apiKeyEnv?: string;
   // Prices in US dollars per million tokens, by model id, so reported cost
   // and the spend limit count its use.
-  models: Readonly<Record<string, ModelPrice>>;
-  // How the endpoint takes a reasoning effort: OpenAI's `reasoning_effort`
-  // (default), or OpenRouter's `reasoning: { effort }`.
+  models: Readonly<Record<string, ProviderModel>>;
+  // How a chat completions endpoint takes a reasoning effort: OpenAI's
+  // `reasoning_effort` (default), or OpenRouter's `reasoning: { effort }`.
   effort?: "openai" | "openrouter";
+  // How a chat completions endpoint's models call tools: through the
+  // protocol's `tools` (default), or as text in the answer, for an endpoint
+  // that takes no `tools` (ADR-0070).
+  toolCalls?: "api" | "text";
 }
 
 export interface ModelPrice {
@@ -43,15 +51,16 @@ export interface ModelPrice {
   cachedInput?: number;
 }
 
+// A model as a provider's declaration has it.
+export interface ProviderModel extends ModelPrice {
+  // Tokens one request may hold, the answer included. Declared for a model
+  // with a small window, so a review is planned and stopped within it
+  // (ADR-0071).
+  contextWindow?: number;
+}
+
 export type VcsFactory = (options: unknown) => VcsAdapter;
 export type RuntimeFactory = (options: RuntimeOptions) => AgentRuntime;
-
-export interface ToolDefinition<Shape extends z.ZodRawShape = z.ZodRawShape> {
-  name: string;
-  description: string;
-  inputSchema: z.ZodObject<Shape>;
-  execute(args: z.infer<z.ZodObject<Shape>>, context: ReviewContext): Promise<string>;
-}
 
 export interface BootstrapContext<Settings = unknown> {
   settings: Settings;

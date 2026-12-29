@@ -1,6 +1,6 @@
 # Roadmap
 
-What comes after M1–M4 ([architecture](architecture.md)), as of 2026-10-09 (0.7.0 released). The long-term direction, decided on 2026-10-01: ocra is not another review bot but the engine other review agents are built on.
+What comes after M1–M4 ([architecture](architecture.md)), as of 2026-12-27 (0.33.1 released). The long-term direction, decided on 2026-10-01: ocra is not another review bot but the engine other review agents are built on.
 
 ## The rule while evaluation is scarce
 
@@ -8,11 +8,13 @@ Model runs cost money, and there is little. So: **ship what tests prove without 
 
 ## Where ocra stands
 
+In 0.33.1, `review --plan --test-evidence` suggests unchanged tests from imports, bounded co-edit history and project rules. PR and MR evidence now uses the unique visible merge base to match the reviewed changes. Initial PR reviews can opt into [priority based on feedback](manual/en/cloud.mdx). Two independent confirmations of a current import or rule can move one admitted task to the front. Sensitive changes keep the planned order. The scheduler records the original position and parallel slots so reviewers can tell whether the first batch changed. The effect on defect detection remains unmeasured.
+
 **What peers have that ocra lacks**, largest first:
 
 1. **Platforms.** PR-Agent and Kodus support five or more (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea); ocra supports GitHub and GitLab.
 2. **Published quality numbers at scale.** Alibaba reports SEM-F1 25.1% on AACR-Bench (recall 12–20%); Kodus published how it raised recall from 53% to 62%. ocra publishes one run on 8 golden cases (16 expected issues), too few to decide changes.
-3. **Beyond one-shot review.** Chat commands in the pull request, learning from corrections, code graphs, IDE plugins.
+3. **Beyond one-shot review.** Learning from corrections in the conversation, IDE plugins. ocra now answers `@ocra-cloud` questions in the thread (0.10.0) and keeps a code graph (0.9.0).
 4. **Production mileage.** Cloudflare runs 130k reviews a month at $1.19 each; ocra reviews its own pull requests and one other repository's, and has no external user.
 
 **What ocra has that none of them publish:** defense in depth for untrusted pull requests (read-only agents, configuration and memory from the base commit, neutralized output, commands only from verified comments of people with write access, a threat model and a measured adversarial tier; see the manual's security page), structured output (a versioned JSON report, SARIF), a spend limit that says what it left, and a pipeline in which code decides everything but the judgment calls.
@@ -34,7 +36,7 @@ Model runs cost money, and there is little. So: **ship what tests prove without 
 | Fixed, never pluggable | Pluggable, each with a conformance suite |
 |---|---|
 | The `Finding` model | `VcsAdapter` (3 implementations) |
-| The stage order and its guarantees: budget, cancellation, coverage, exit codes | `AgentRuntime` (2) |
+| The stage order and its guarantees: budget, cancellation, coverage, exit codes | `AgentRuntime` (OpenCode and direct share a conformance suite; Codex has a scripted end-to-end test) |
 | The access policy every agent read goes through | `Reviewer` (5; the entity gets a scope and a tool set) |
 | The trust rules of the review conversation (`vcs-platform`) | Analyzers: non-model finding sources (SARIF in) |
 | | Sinks: where a report goes (the platform and SARIF today) |
@@ -49,10 +51,10 @@ Stages are inserted into, not replaced: whoever swaps Verify or Judge loses the 
 
 1. **`Finding` stays the one model**, with provenance (source, model, run, cost) and a lifecycle (new, unfixed, fixed, dismissed). The verdict stays code; confidence is Verify's three-valued `verification`, never a model's self-reported number; anchoring stays quote-based; no free-form `metadata` bag. External analyzers enter as SARIF.
 2. **The engine stays a synchronous orchestrator** that emits events; event-driven architecture belongs to a service layer, where each job is one engine call.
-3. **Runtime and Strategy are two layers.** `runTask(spec) -> events` covers agent harnesses and model providers alike. A Strategy (how a change becomes tasks; today the bundle × reviewer matrix) is abstracted only when a second one is built. Harnesses that can write and run shells (Claude Code, Codex, Aider) become runtimes only if the conformance suite proves no write, no shell and no outbound network.
+3. **Runtime and Strategy are two layers.** `runTask(spec) -> events` covers agent harnesses and model providers alike. A Strategy (how a change becomes tasks; today the bundle × reviewer matrix) is abstracted only when a second one is built. [Codex](adr/0083-codex-runtime.md) is the first signed-in coding-agent runtime: the CLI disables its own tools and exposes ocra's review tools instead. Other coding-agent runtimes are not implemented.
 4. **Memory is decisions; knowledge is retrieval.** Memory holds what was accepted or dismissed, why and by whom, read from a trusted revision so a change cannot silence its own findings, in three scopes: organization, repository (`.ocra/memory.json`), path (rules).
 5. **Context is one engine with providers** (`ReviewContext`): symbols, callers, ownership and documents join behind the same access policy.
-6. **MCP** stays outside the trust boundary (ADR-0005); it may carry user-supplied context under the plugin trust rules, and ocra may serve "review this change" over it.
+6. **MCP** does not replace the engine's access policy ([ADR-0005](adr/0005-review-tools-over-mcp.md)). The shipped [`ocra mcp`](manual/en/mcp.mdx) command lets a coding agent request a review; [`ocra serve`](manual/en/serve.mdx) exposes runs over HTTP.
 7. **Duplicate findings** are handled in four layers: scope partitioning in the matrix, deterministic merging (same file, overlapping anchor, same category), the judge's deduplication, and one publisher. A per-change cap truncates by severity and verification.
 
 ## Milestones
@@ -72,7 +74,7 @@ Decided on 2026-10-05: for six weeks the project is judged on two numbers, **ext
 
 - **Users (M13):** offer setup pull requests to 20 open-source repositories with outside contributors and no AI reviewer, and watch each through its first ten reviews. Target: three external repositories running ocra for two weeks or more. First settle who pays for their model calls: the free model's shared daily pool cannot carry three busy repositories.
 - **Recall (M11):** measure the golden score's run-to-run noise (one configuration three times), find from saved runs where expected issues are lost (never raised, or dropped by Verify, Judge or a severity filter), grow the golden set from AACR-Bench's in-scope issues; then one change at a time, measured against that noise. The tools for each landed in `ocra-eval` (`trend`, the recall funnel, `compare` that says what it can detect, `golden-import`); the first imported cases wait for review (#490).
-- **Paused:** the rest of M10 and M12. **ocra Cloud (M14) is frozen**: running, security fixes only, no new features, no paid plan.
+- **Paused:** the rest of M10 and M12. ocra Cloud (M14) was frozen under this decision at first and is in active development again; it still has no paid plan.
 - **Week-six checkpoint:** with users and better recall, decide what Cloud becomes (candidate: a hosted GitHub App for fork pull requests); with no takers, find out why before building more.
 
 The milestones below keep their lists; the order of work is the one above.
@@ -91,30 +93,30 @@ The milestones below keep their lists; the order of work is the one above.
 **M12 — Operability** (paused 2026-10-05).
 
 1. **Organization policy** the reviewed repository cannot override (allowed models, spend limits, mandatory reviewers, excluded paths). Proposed in ADR-0022 (`OCRA_POLICY`, caps over every layer, fails closed).
-2. **A run id** everywhere, and a published event schema. The run id landed (`runId` in the report, progress output, summary comment and SARIF log); the event schema is still internal.
+2. **A run id** everywhere, and a published event schema. The run id landed (`runId` in the report, progress output, summary comment and SARIF log), as did the versioned wire schema used by [`ocra serve`](manual/en/serve.mdx) in `@open-cr-agent/cloud-contract`.
 3. **Metrics** from session files. Landed as `ocra metrics`.
 
 **M13 — Use** (the focus). Three external teams on the Action or the GitLab job, their dismissals and replies feeding the golden set; the M8 maintainer conversations. If no team will run it, the next phase starts with the product layer, not the control plane. Landed in 0.7.0: `ocra init`.
 
-**M14 — ocra Cloud** ([ADR-0024](adr/0024-ocra-cloud.md); frozen). Open core plus an optional hosted service on the published packages, in a private repository.
+**M14 — ocra Cloud** ([ADR-0024](adr/0024-ocra-cloud.md); in active development). Open core plus an optional hosted service on the published packages, in [its own repository](https://github.com/ocrahq/ocra-cloud). The manual's [ocra Cloud](manual/en/cloud.mdx) page says what it does today.
 
 1. **Phase 1:** built, live at https://app.ocracloud.com (0.4.0, 0.5.0; hardened in 0.6.0, with the wire contract published as `@open-cr-agent/cloud-contract`): `ocra login`, the user's key behind a model gateway, metadata-only upload, account configuration ([ADR-0027](adr/0027-account-configuration.md)), opt-in findings and account memory ([ADR-0028](adr/0028-findings-upload-and-cloud-memory.md)), a web view. Left: external users (M13).
-2. **Models and effort per agent** ([ADR-0025](adr/0025-per-agent-models-and-effort.md)): landed on both runtimes, with a per-agent cost estimate in `--plan` and the web's Agents page. Next: a policy cap on effort.
-3. **Phase 2:** a hosted GitHub App with organizations ([ADR-0026](adr/0026-hosted-review-compute.md), proposed; deferred).
+2. **Models and effort per agent** ([ADR-0025](adr/0025-per-agent-models-and-effort.md)): landed on both key-based runtimes, with a per-agent cost estimate in `--plan` and the web's Agents page. Next: a policy cap on effort.
+3. **Phase 2:** reviews the service runs itself through a GitHub App are live, per account, on remote runners; organizations ([ADR-0026](adr/0026-hosted-review-compute.md), proposed) are deferred.
 4. **Phase 3:** models ocra provides, a free allowance and paid plans, once there is a model budget.
 
 **Review experience** (from a comparison with CodeRabbit; anything touching quality waits for M11).
 
 1. A public run of the Martian Code Review Bench on free models, precision first (part of M11).
-2. Committable suggestions. The plumbing landed ([ADR-0029](adr/0029-committable-suggestions.md)); producing the fix waits for an evaluated prompt change.
-3. Pull request commands: a maintainer's reply asking for a re-review or dismissing a finding is acted on, within `vcs-platform`'s trust rules.
-4. Semgrep as the first bundled analyzer behind SARIF in, off unless configured.
+2. Committable suggestions. The plumbing landed ([ADR-0029](adr/0029-committable-suggestions.md)); a checked fix stage produces them behind `fixes` ([ADR-0058](adr/0058-checked-fix-proposals.md)), off by default until the golden smoke tier run with `--fixes` shows they are right often enough. `ocra fix` writes one for a stored finding ([ADR-0077](adr/0077-fix-one-finding.md)), and `ocra mend` runs one round of a fix loop over accepted findings, with a gate in code, a verifier call and one unforced commit ([ADR-0078](adr/0078-fix-loop.md)); `--checks` adds the checks that failed on the head and `--conflicts` the conflicts of merging the base branch, written back as a merge commit ([ADR-0079](adr/0079-merge-conflicts-as-a-merge-commit.md)); reviewers' requests are planned.
+3. Pull request commands follow `vcs-platform`'s trust rules. The [GitHub comment workflow](manual/en/github.mdx#commands-in-comments) handles `@ocra-cloud review`, `@ocra-cloud dismiss`, `@ocra-cloud remember`, and `@ocra-cloud override`; the old `/ocra` spelling is deprecated. The Action also posts an advisory `ocra review` check with the verdict and findings.
+4. Semgrep as the first analyzer a review runs itself, off unless configured: landed (`analyzers.semgrep`, [ADR-0090](adr/0090-semgrep-as-a-run-analyzer.md)), with rules ocra ships, on copies of the reviewed files, as reviewer evidence ([ADR-0042](adr/0042-analyzer-evidence.md)); whether the evidence helps is for the per-source ablation.
 5. A pull request summary from the judged findings and the change, not a second free-text pass.
 
 ### Next: driven by the numbers of the phase before
 
-- **M15 — Organization memory and context providers.** Organization-scoped memory with owners and expiry; `callers` and `ownership` as the first providers, each measured for recall; a code graph only if they move the number.
-- **M16 — Reach on demand.** Bitbucket or Azure DevOps, whichever is asked for first, through the conformance suite; ocra as an MCP server; OpenTelemetry export.
+- **M15 — Organization memory and context providers.** Organization-scoped memory with owners and expiry, and ownership context. Local code-graph support and caller context are built ([ADR-0039](adr/0039-code-graph.md), [ADR-0041](adr/0041-repository-code-graph.md)); measure their effect on recall before extending them.
+- **M16 — Reach on demand.** Bitbucket or Azure DevOps, whichever is asked for first, through the conformance suite; OpenTelemetry export. The local MCP server has shipped.
 - **Governance.** A second maintainer, an issue-response commitment and a version-support policy.
 
 ### Later: an ecosystem
@@ -132,24 +134,24 @@ What a company checks before adopting a code review tool, and where ocra is.
 | Platforms | GitHub; GitLab (GitLab.com and self-managed), tested against a fake API and checked live on GitLab.com Free |
 | Embedding | The CLI, and the `review()` entry (a contract under the 0.x rule); a curated public API in every package, recorded in API reports checked in CI |
 | Data stays with the customer | Runs in the customer's CI with their keys and no ocra service in between; own endpoints, proxies and CA bundles |
-| Model providers | OpenCode's catalog (all but 7 of 225) and declared endpoints; tested live: Gemini on Vertex, the Gemini API, a free OpenRouter model |
+| Model providers | OpenCode's catalog, declared OpenAI- or Anthropic-compatible endpoints, and locally signed-in Codex; see the [runtime guide](manual/en/providers.mdx#choosing-the-runtime) |
 | Security | Threat model, adversarial tier, `SECURITY.md` with private reporting, one conformance suite for every platform's trust rules, an M9 security audit (2026-09-30). For a same-project GitLab merge request the review is advice its author could forge (#290) |
 | Supply chain | Trusted publishing, SLSA provenance required by the Action, tarball digests from pack to publish, an attested image; no code fetched at review time, only OpenCode's pricing catalog (none with the `direct` runtime) |
 | Cost control | Spend limit that says what it left, task cap, token and dollar reporting |
 | Policy | Repository and remote configuration; no organization policy the repository cannot override (M12) |
 | Integrations | Versioned JSON report with a JSON Schema; SARIF 2.1.0 out and in (`--import-sarif`); no sinks contract (M10) |
-| Observability | Session files with cost, tokens and latency; one run id across session, report, progress output, summary comment and SARIF; `ocra metrics`; no published event schema (M12) |
-| Quality evidence | 58 golden cases (52 required issues; 42 added 2026-10-23, vetted blind by two agents): one run on Gemini, two smoke-tier runs on a free model (not comparable); nightly live smoke (M11) |
+| Observability | Session files with cost, tokens and latency; one run id across session, report, progress output, summary comment and SARIF; `ocra metrics`; versioned review events in `@open-cr-agent/cloud-contract` |
+| Quality evidence | 65 golden cases (57 required issues; 42 added 2026-10-23 and 7 from ocra's own fixes 2026-11-22, all vetted blind by two agents), and a noise baseline tool (`ocra-eval noise`) waiting for the first paid baseline: one run on Gemini, two smoke-tier runs on a free model (not comparable); nightly live smoke (M11) |
 | Support and stability | Early 0.x; the Stability and support page names the contracts; one maintainer |
 | Production use | Dogfood on two repositories; no external user yet (M13) |
 
 ## Not now
 
 - **Replaceable pipeline stages.** Insertion points only (see Direction).
-- **A code graph, AST or call-graph context** before one provider is shown to raise recall.
+- **Expanding code-graph context** before measuring its effect on recall.
 - **An embedding store for memory** before fingerprint matching is shown to be the limit.
 - **MCP inside the trust boundary** (ADR-0005).
-- **Demo features**: chat commands, auto-fix, IDE plugins, issue-tracker checks, full-repository scans. None helps until review quality is proven; memory, dismissals and replies cover the "learning" peers advertise.
+- **Demo features**: chat commands, fixes nobody accepted a finding for, IDE plugins, issue-tracker checks, full-repository scans. None helps until review quality is proven; memory, dismissals and replies cover the "learning" peers advertise.
 - **Five platforms or seven runtimes at once.** One maintainer cannot keep them alive; each is added on demand through a conformance suite.
 - Any prompt, rule or reviewer change until M11.
 

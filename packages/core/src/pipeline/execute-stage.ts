@@ -1,7 +1,7 @@
-import { mapWithConcurrency } from "../agent/pool.js";
+import { initialSlots, mapWithConcurrency } from "../agent/pool.js";
 import { roleCall } from "../agent/settings.js";
 import type { SpendLimit } from "../agent/spend-limit.js";
-import { emptyUsage } from "../agent/usage.js";
+import { addUsage, emptyUsage } from "../agent/usage.js";
 import type { AnchorContext, RelocationRequest } from "../anchor/anchor.js";
 import { runtimeRelocator } from "../anchor/relocate.js";
 import type { Usage } from "../contracts.js";
@@ -13,8 +13,25 @@ import {
 } from "../matrix/matrix.js";
 import type { ReviewEvent, TaskOutcome } from "../report/report.js";
 import type { ReviewerDefinition } from "../review/reviewer.js";
-import { type ExecuteOptions, type JobResult, jobKey, reuseJob, runJob } from "./execute.js";
-import type { ReviewHooks, ReviewOptions, RunSettings } from "./options.js";
+import { securityReviewed } from "../sarif/evidence.js";
+import { touchesSensitivePath } from "../triage.js";
+import type { VerifyOptions } from "../verify/verify.js";
+import { type EarlyCheck, earlyCheck } from "./early-check.js";
+import {
+  type ExecuteOptions,
+  type JobResult,
+  type PreparedPrompt,
+  prepareJob,
+  preparePrompt,
+  reuseJob,
+  runJob,
+} from "./execute.js";
+import {
+  guidelinesShown,
+  type ReviewHooks,
+  type ReviewOptions,
+  type RunSettings,
+} from "./options.js";
 import type { ReviewPlan } from "./plan.js";
 import { reusePool } from "./resume.js";
 
@@ -37,6 +54,41 @@ export interface ExecuteStage {
   relocations: readonly Usage[];
   usage(): Usage[];
   warnings: string[];
+  // Absent when the run does not verify.
+  early?: EarlyCheck;
+}
+
+// Dispatch order alone changes. Keep the matrix and report order stable.
+async function dispatchOrder(
+  cells: MatrixCell[],
+  { options, plan, settings, signal }: StageContext,
+) {
+  if (
+    !options.firstPass ||
+    options.resume ||
+    plan.prior.review ||
+    signal.aborted ||
+    cells.length < 2 ||
+    // A cancellation or spend stop may leave only the first task reviewed.
+    // Preserve ADR-0049 even if a reviewer narrowed a sensitive bundle.
+    plan.bundles.some((bundle) => touchesSensitivePath(bundle.files))
+  )
+    return cells;
+  const paths = [...new Set(cells.flatMap((c) => c.bundle.files.map((f) => f.newPath)))];
+  if (paths.length < 2) return cells;
+  try {
+    const { baseSha, headSha } = plan.changeRequest;
+    const focus = await options.firstPass({ baseSha, headSha, paths });
+    if (!focus || signal.aborted) return cells;
+    const index = cells.findIndex((c) => c.bundle.files.some((f) => f.newPath === focus.source));
+    const cell = cells[index];
+    if (!cell) return cells;
+    focus.scheduled(index + 1, cells.length, initialSlots(cells.length, settings.concurrency));
+    if (index === 0) return cells;
+    return [cell, ...cells.slice(0, index), ...cells.slice(index + 1)];
+  } catch {
+    return cells;
+  }
 }
 
 // One agent task per (bundle, reviewer) cell of the matrix, within the task
@@ -46,10 +98,12 @@ export async function executeStage(
   context: StageContext,
 ): Promise<ExecuteStage> {
   const { options, settings, plan, emit } = context;
+  emit({ type: "stage_started", stage: "plan" });
   const matrix = planTasks(plan.bundles, reviewers, plan.tier, options.reviewerOverrides, {
     ultra: settings.ultra,
     ...(settings.maxTasks !== undefined ? { maxTasks: settings.maxTasks } : {}),
-    hasGuidelines: Boolean(plan.guidelines?.trim()),
+    hasGuidelines: guidelinesShown(plan.guidelines, settings),
+    bundling: settings.bundling,
   });
   const warnings: string[] = [];
   const limited = matrix.skipped.filter((s) => s.reason === "task_limit").length;
@@ -59,29 +113,49 @@ export async function executeStage(
     );
   }
   emit({ type: "matrix_planned", tasks: matrix.cells.length, skipped: matrix.skipped });
+  emit({ type: "stage_started", stage: "review" });
   const relocations: Usage[] = [];
   const execute = executeOptions(context, relocations);
+  execute.securityFiles = securityReviewed(matrix.cells);
   const resume = options.resume;
   const pool = reusePool(resume);
   if (resume) execute.reuse = { pool, runId: resume.runId };
   const notStarted = new Set<string>();
   let unaffordable = 0;
-  const results = await mapWithConcurrency(matrix.cells, settings.concurrency, async (cell) => {
-    // Once the run is cancelled or timed out, remaining cells are not started.
-    if (context.signal.aborted) {
-      notStarted.add(cell.taskId);
-      return skipCell(cell, "run cancelled before this task started", emit);
-    }
-    const key = jobKey(cell, plan, execute);
-    const reused = await reuseJob(cell, plan, execute, key);
+  const skip = (cell: MatrixCell, prompt?: PreparedPrompt) => {
+    notStarted.add(cell.taskId);
+    const cancelled = context.signal.aborted;
+    if (!cancelled) unaffordable++;
+    const reason = cancelled
+      ? "run cancelled before this task started"
+      : `spend limit of $${settings.maxCostUsd} reached`;
+    return skipCell(cell, reason, emit, prompt);
+  };
+  const mayStart = () => !context.signal.aborted && context.spendLimit.mayStartReview();
+  const runCell = async (cell: MatrixCell): Promise<JobResult> => {
+    if (context.signal.aborted) return skip(cell);
+    const prepared = prepareJob(cell, plan, execute);
+    const reused = await reuseJob(cell, plan, execute, prepared.key);
     if (reused) return reused;
-    if (!context.spendLimit.mayStartReview()) {
-      notStarted.add(cell.taskId);
-      unaffordable += 1;
-      return skipCell(cell, `spend limit of $${settings.maxCostUsd} reached`, emit);
-    }
-    return runJob(cell, plan, execute, key);
+    if (!mayStart()) return skip(cell);
+    const prompt = await preparePrompt(cell, plan, execute, prepared);
+    // Caller lookup or a shared planning call can outlast the review budget.
+    // Check again before task_started, preserving any plan cost already charged.
+    if (!mayStart()) return skip(cell, prompt);
+    return runJob(cell, plan, execute, prepared, prompt);
+  };
+  const early = earlyCheck(matrix.cells, verifyOptions(context), context);
+  const queue = await dispatchOrder(matrix.cells, context);
+  const completed = await mapWithConcurrency(queue, settings.concurrency, async (cell) => {
+    const result = await runCell(cell);
+    early?.taskEnded(cell, result.findings);
+    return result;
   });
+  const results = completed;
+  if (queue !== matrix.cells) {
+    const order = new Map(matrix.cells.map((c, i) => [c.taskId, i]));
+    results.sort((a, b) => (order.get(a.outcome.taskId) ?? 0) - (order.get(b.outcome.taskId) ?? 0));
+  }
   if (unaffordable > 0) {
     warnings.push(
       `spend limit of $${settings.maxCostUsd} reached: ${unaffordable} review task(s) did not start; their files are reported as not reviewed`,
@@ -96,6 +170,26 @@ export async function executeStage(
     relocations,
     usage: () => [...results.map((r) => r.usage), ...relocations],
     warnings,
+    ...(early ? { early } : {}),
+  };
+}
+
+// One for the calls made while tasks run and the ones Verify makes after.
+export function verifyOptions({
+  options,
+  settings,
+  plan,
+  spendLimit,
+  signal,
+}: StageContext): VerifyOptions {
+  return {
+    runtime: options.runtime,
+    diffs: plan.selected,
+    context: plan.context,
+    signal,
+    concurrency: settings.concurrency,
+    spendLimit,
+    call: roleCall("verifier", options),
   };
 }
 
@@ -117,6 +211,10 @@ function executeOptions(
       (async (request: RelocationRequest) =>
         spendLimit.mayCall() ? relocator(request) : undefined),
     ultra: settings.ultra,
+    without: settings.without,
+    guidelineScope: settings.guidelineScope,
+    symbols: options.symbols,
+    references: options.references,
     plans: new Map(),
     agents: options,
     keyInputs: keyInputs(options),
@@ -156,7 +254,13 @@ function relocatorOf(
   );
 }
 
-function skipCell(cell: MatrixCell, reason: string, emit: (event: ReviewEvent) => void): JobResult {
+function skipCell(
+  cell: MatrixCell,
+  reason: string,
+  emit: (event: ReviewEvent) => void,
+  prompt?: PreparedPrompt,
+): JobResult {
+  const usage = (prompt?.usage ?? []).reduce(addUsage, emptyUsage());
   const outcome: TaskOutcome = {
     taskId: cell.taskId,
     reviewer: cell.reviewer.id,
@@ -166,8 +270,8 @@ function skipCell(cell: MatrixCell, reason: string, emit: (event: ReviewEvent) =
     error: reason,
     findings: 0,
     durationMs: 0,
-    usage: emptyUsage(),
+    usage,
   };
   emit({ type: "task_finished", outcome });
-  return { outcome, findings: [], usage: emptyUsage(), warnings: [] };
+  return { outcome, findings: [], usage, warnings: prompt?.warnings ?? [] };
 }

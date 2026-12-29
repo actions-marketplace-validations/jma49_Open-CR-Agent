@@ -4,6 +4,7 @@ import { EXIT } from "../../io/exit.js";
 import { writeOutputFile } from "../../io/output-file.js";
 import type { ReviewArgs } from "./args.js";
 import type { ReviewDeps } from "./deps.js";
+import { evidenceFor, renderEvidence } from "./plan-evidence.js";
 import { inputPriceOf } from "./plan-prices.js";
 import { renderPlan } from "./plan-render.js";
 import type { CliPlanOutput } from "./plan-schema.js";
@@ -17,6 +18,7 @@ import {
   effectiveSettings,
   renderSettings,
 } from "./settings-sources.js";
+import { reviewSymbols } from "./symbols.js";
 
 // --plan: what the review would do and cost, without calling a model.
 export async function planRun(
@@ -29,13 +31,17 @@ export async function planRun(
   const preview = await previewReview({
     ...configuredOptions(run, args),
     vcs: run.vcs,
+    symbols: reviewSymbols(deps.env),
     inputPrice: inputPriceOf(config.providers),
   });
   const settings = effectiveSettings(run.listed);
+  const evidence = args.testEvidence ? await evidenceFor(run, preview) : undefined;
   const rendered =
     args.format === "json"
-      ? `${safeJson(planJson(preview, settings, run.accountSettings))}\n`
-      : renderPlan(preview) + renderSettings(settings, run.accountSettings);
+      ? `${safeJson({ ...planJson(preview, settings, run.accountSettings), ...(evidence ? { testEvidence: evidence } : {}) })}\n`
+      : renderPlan(preview) +
+        (evidence ? renderEvidence(evidence) : "") +
+        renderSettings(settings, run.accountSettings);
   if (args.output === undefined) io.out.write(rendered);
   else await writeOutputFile(run.root, resolve(deps.cwd, args.output), rendered);
   return EXIT.ok;

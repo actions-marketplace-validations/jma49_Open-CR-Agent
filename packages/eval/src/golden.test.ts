@@ -1,11 +1,20 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseLearning } from "@open-cr-agent/cli/internal";
 import { describe, expect, it } from "vitest";
 import { main } from "./cli.js";
-import { loadGolden, parseCandidate, parseCase, toInstance, untouchedPaths } from "./golden.js";
+import {
+  loadGolden,
+  OWNED_LICENCE,
+  parseCandidate,
+  parseCase,
+  toInstance,
+  untouchedPaths,
+} from "./golden.js";
 import { selectInstances } from "./select.js";
+import { learningFile } from "./team-context.js";
 
 const valid = {
   id: "ocra-anchor-crlf",
@@ -171,6 +180,11 @@ describe("golden cases", () => {
     expect(toInstance(parsed).golden?.claims.filter((c) => c.optional)).toHaveLength(5);
   });
 
+  it("accepts code the maintainer owns, for the private held-out set", () => {
+    const owned = { ...valid, source: { ...valid.source, licence: OWNED_LICENCE } };
+    expect(() => parseCase(owned, "case.json")).not.toThrow();
+  });
+
   it.each([
     ["SSPL-1.0"],
     ["BUSL-1.1"],
@@ -198,6 +212,41 @@ describe("golden cases", () => {
     const committed = fileURLToPath(new URL("../../../evals/golden", import.meta.url));
     const instances = await loadGolden(committed);
     expect(instances.filter((i) => i.golden?.tier !== "adversarial").length).toBeGreaterThan(0);
+  });
+
+  it("gives committed cases team context that ocra reads", async () => {
+    const committed = fileURLToPath(new URL("../../../evals/golden", import.meta.url));
+    const teams = (await loadGolden(committed)).flatMap((i) => i.golden?.team ?? []);
+    expect(teams.some((t) => t.learnings)).toBe(true);
+    expect(teams.some((t) => t.projectDocs)).toBe(true);
+    for (const learning of teams.flatMap((t) => t.learnings ?? [])) {
+      expect(parseLearning(learningFile(learning)), learning.name).not.toBeTypeOf("string");
+    }
+  });
+
+  it("refuses team context the review cannot read", () => {
+    const learning = {
+      name: "Bad Name",
+      title: "t",
+      paths: ["src/"],
+      created: "2026-01-01",
+      body: "b",
+    };
+    expect(() => parseCase({ ...valid, context: { learnings: [learning] } }, "c")).toThrow("name");
+    expect(() => parseCase({ ...valid, context: { projectDocs: ["../docs"] } }, "c")).toThrow(
+      "projectDocs",
+    );
+  });
+
+  it("keeps code only the maintainer may share out of the public cases", async () => {
+    const committed = fileURLToPath(new URL("../../../evals/golden", import.meta.url));
+    const files = (await readdir(committed)).filter((f) => f.endsWith(".json"));
+    const owned = [];
+    for (const file of files) {
+      const data = JSON.parse(await readFile(join(committed, file), "utf8"));
+      if (data.source?.licence === OWNED_LICENCE) owned.push(file);
+    }
+    expect(owned).toEqual([]);
   });
 
   it("refuses two labels for one claim on the same code", () => {

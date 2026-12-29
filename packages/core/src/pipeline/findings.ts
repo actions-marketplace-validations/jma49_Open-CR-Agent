@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { Anchor } from "../anchor/anchor.js";
 import { normalizeSnippet } from "../anchor/match.js";
-import type { Finding, FindingProvenance, ReportedFinding, Severity } from "../domain.js";
+import { quoteSignature } from "../anchor/quote.js";
+import {
+  compareSeverity,
+  type Finding,
+  type FindingProvenance,
+  type ReportedFinding,
+} from "../domain.js";
 import { shortHash } from "../hash.js";
-import { quoteSignature } from "../rereview/quote.js";
-
-const SEVERITY_RANK: Record<Severity, number> = { suggestion: 0, warning: 1, critical: 2 };
+import { compareText } from "../text.js";
 
 export function fingerprint(category: string, file: string, existingCode: string): string {
   const key = [category, file, ...normalizeSnippet(existingCode)].join("\n");
@@ -43,14 +47,33 @@ export function toFinding(
 }
 
 // The most severe copy wins whole: its title and explanation describe the
-// severity it carries.
-export function dedupeFindings(findings: readonly Finding[]): Finding[] {
+// severity it carries. Among equally severe copies the one verification
+// already has (`checked`, by id) wins, so it is not checked twice.
+export function dedupeFindings(
+  findings: readonly Finding[],
+  checked: ReadonlySet<string> = new Set(),
+): Finding[] {
   const byFingerprint = new Map<string, Finding>();
   for (const finding of findings) {
     const existing = byFingerprint.get(finding.fingerprint);
-    if (!existing || SEVERITY_RANK[finding.severity] > SEVERITY_RANK[existing.severity]) {
+    const rank = existing && compareSeverity(existing.severity, finding.severity);
+    if (
+      rank === undefined ||
+      rank > 0 ||
+      (rank === 0 && checked.has(finding.id) && !checked.has(existing?.id ?? ""))
+    ) {
       byFingerprint.set(finding.fingerprint, finding);
     }
   }
   return [...byFingerprint.values()];
+}
+
+// A report's order: the most severe first, then by place, paths in git's order.
+export function sortFindings(findings: Finding[]): Finding[] {
+  return findings.sort(
+    (a, b) =>
+      compareSeverity(a.severity, b.severity) ||
+      compareText(a.file, b.file) ||
+      (a.lineRange?.start ?? 0) - (b.lineRange?.start ?? 0),
+  );
 }

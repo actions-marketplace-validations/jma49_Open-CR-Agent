@@ -16,6 +16,7 @@ function gitlab(diffRefs: unknown = { base_sha: BASE, start_sha: BASE, head_sha:
         author: { id: 5, username: "contributor" },
         source_project_id: 1,
         target_project_id: 1,
+        source_branch: "feature",
         web_url: "https://gitlab.example.com/g/p/-/merge_requests/7",
         diff_refs: diffRefs,
       }),
@@ -62,6 +63,21 @@ describe("resolveGitLabTarget", () => {
       headRefs: ["refs/merge-requests/7/head"],
       webUrl: "https://gitlab.example.com/g/p/-/merge_requests/7",
     });
+  });
+
+  it("finds the project under the relative root of an instance installed under a path", async () => {
+    const env = { GITLAB_TOKEN: "t", CI_API_V4_URL: "https://example.com/gitlab/api/v4" };
+    const https = options(env, "https://example.com/gitlab/g/p.git");
+    await resolveGitLabTarget(https.options);
+    expect(https.api.urls).toEqual([
+      "https://example.com/gitlab/api/v4/projects/g%2Fp/merge_requests/7",
+    ]);
+    // An SSH remote names the project without the root.
+    const ssh = options(env, "git@example.com:g/p.git");
+    await resolveGitLabTarget(ssh.options);
+    expect(ssh.api.urls).toEqual([
+      "https://example.com/gitlab/api/v4/projects/g%2Fp/merge_requests/7",
+    ]);
   });
 
   it("gives the adapter the merge request as ocra reads it", async () => {

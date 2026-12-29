@@ -1,6 +1,7 @@
 ---
 title: GitHub Pull Request
 description: 用 GitHub Action 或 ocra review --pr 审查 Pull Request。
+icon: GitPullRequest
 ---
 
 ## GitHub Action
@@ -12,7 +13,9 @@ name: ocra
 on: pull_request
 
 permissions:
+  checks: write
   contents: read
+  issues: read
   pull-requests: write
 
 jobs:
@@ -28,14 +31,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-- **每个 action 都按提交固定版本**，在注释里写明版本号：tag 可以移动，提交不能。本页的方案和 `ocra init` 都这样做，`actions/checkout` 也不例外。`git ls-remote --tags https://github.com/jma49/Open-CR-Agent v0.3.0` 会打印某个版本的提交；Dependabot 会更新固定的提交和注释。
+- **每个 action 都按提交固定版本**，在注释里写明版本号：tag 可以移动，提交不能。本页的方案和 `ocra init` 都这样做，`actions/checkout` 也不例外。`git ls-remote --tags https://github.com/ocrahq/Open-CR-Agent v0.3.0` 会打印某个版本的提交；Dependabot 会更新固定的提交和注释。
 - **保留 `fetch-depth: 0`：**ocra 需要 base 与 head 之间的历史，浅克隆会停下并给出提示。
 - **保留 `concurrency`：**否则连续两次 push 会把同样的评论发两遍，较慢的那次还可能用更旧的 head 覆盖摘要。被取消的运行不发布任何内容（已在发布时除外），把部分报告留在 job 日志里。
+- **保留 `issues: read`：**有了它，审查员能看到 [PR 要关闭的 issue](./how-it-works#关联的任务)；没有它，私有仓库的审查会照常进行并给出警告。
 - **把模型 key 存为仓库 secret。**模型来自 base 分支的 `.ocra/config.json` 或 `env` 里的 `OCRA_MODEL_*` 变量。
 
 遇到 GitHub 限流或短暂故障，ocra 会有限次地重试，但绝不重复可能已经发出评论的请求。
@@ -45,9 +49,12 @@ jobs:
 | 输入 | 默认值 | 含义 |
 |---|---|---|
 | `github-token` | `${{ github.token }}` | 用来读取 PR 和发布评审的 token |
-| `args` | | 额外的 `ocra review` 参数，例如 `--reviewers correctness,security`；按空格和换行拆分（不支持引号） |
+| `args` | | 额外的 `ocra review` 参数，例如 `--reviewers correctness,security`（用 `learn` 时是 `ocra learn` 的参数，用 `reply` 时是 `ocra reply` 的参数）；按空格和换行拆分（不支持引号） |
 | `fail-on-concerns` | `false` | 结论为 `significant_concerns`（存在经核查确认的 critical 问题）时让 job 失败。审查不完整（退出码 `3`）时 job 总会失败 |
 | `opencode` | `true` | 安装默认运行时 OpenCode。配置里设了 `"runtime": "direct"` 时可设为 `false`，见[运行时](#运行时)。v0.3.0 新增 |
+| `symbol-cache` | `true` | 在 Actions 缓存中保留 ocra 解析出的符号（每个文件的定义和使用位置，按文件内容索引），这样一次审查只解析之前的运行没读过的文件。30 天内没有运行读取过的条目会被删除。v0.8.0 新增 |
+| `learn` | | `mine` 或 `remember`：不做审查，改为起草 learning 并开成 pull request，见[从历史和备注中学习](#从历史和备注中学习)。v0.8.0 新增 |
+| `reply` | `false` | 不做审查，改为回答触发 workflow 的那条提到 `@ocra-cloud` 的评论，见[向 ocra 提问](#向-ocra-提问)。v0.10.0 新增 |
 | `sarif` | `false` | 同时把审查结果写成 SARIF 2.1.0，用于[代码扫描](#代码扫描)，文件路径见输出 `sarif`。它会取代 `args` 里的 `--format` 和 `--output` |
 
 给这一步设置 `id`，就能读取它的输出。只要 ocra 运行过，输出就会设置，步骤失败时也一样；输出来自本次运行写下的会话：随 PR 一起提交的会话，或替代 `.ocra/sessions` 的链接，都不会被读取。
@@ -60,12 +67,13 @@ jobs:
 | `report` | JSON 报告的路径，格式同 [`--format json`](./cli#json-输出)，位于 `$RUNNER_TEMP` 下 |
 | `findings` | 报告里的问题数 |
 | `sarif` | `sarif` 为 `true` 时 SARIF 日志的路径 |
+| `proposal` | 用 `learn` 时：所开 pull request 的地址；没有保留任何 learning 时为空 |
 
 只有评审完整完成时（退出码 `0` 或 `1`）才会设置 `verdict`：没审完全部内容的运行（`2` 或 `3`）可能写出报告，但其结论不涵盖没审的文件。ocra 没写出报告时，`run-id`、`report` 和 `findings` 为空。保存报告并在 job 摘要里写明结论：
 
 ```yaml
       - id: ocra
-        uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+        uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - if: ${{ !cancelled() && steps.ocra.outputs.report != '' }}
@@ -92,7 +100,7 @@ jobs:
 默认运行时 OpenCode 连同原生二进制文件，占 Action 所装 108 个包中的 97 个、175 MB 中的约 165 MB。如果 base 分支配置里的模型都在你声明的端点上，并且配置设了 `"runtime": "direct"`（[选择运行时](./providers#选择运行时)），设置 `opencode: false`（v0.3.0 新增），只装 11 个包。此时如果配置选的是 `opencode`，评审会在调用任何模型之前以退出码 `2` 停下，并说明缺了哪个包。
 
 ```yaml
-      - uses: jma49/Open-CR-Agent@<commit> # v0.7.0
+      - uses: ocrahq/Open-CR-Agent@<commit> # v0.33.1
         with:
           opencode: false
         env:
@@ -103,8 +111,9 @@ jobs:
 
 ## 会发布什么
 
-- **行内评论**：落在 diff 内的问题，标明已核实、未核实或未核查，放在同一个 `COMMENT` 评审里。ocra 从不批准 PR。设置 `github.requestChanges` 后，结论为 `significant_concerns` 时请求修改一次；之后的结论不再阻塞或这个 commit 被放行时撤回（dismiss）。
-- **一条摘要评论**，在原处更新：结论、总结、diff 之外的问题、已修复的问题、覆盖范围、花费和运行 id。它写明没审到的文件数、是否达到花费上限，并列出只审查了一部分的文件（审查员用完步数或停下）以及该怎么做。
+- **行内评论**：落在 diff 内的问题，标明已核实、未核实或未核查，放在同一个 `COMMENT` 评审里；[`minInlineSeverity` 和 `maxInlineComments`](./configuration#行内评论) 可以少发一些，其余列在摘要里。ocra 从不批准 PR。设置 `github.requestChanges` 后，结论为 `significant_concerns` 时请求修改一次；之后的结论不再阻塞或这个 commit 被放行时撤回（dismiss）。
+- **一个 `ocra review` 检查项**，挂在头提交上（v0.27.0 新增）：审查进行时显示进行中，结束后标题是结论和各级问题数，Details 里按严重程度从高到低列出全部问题的一张表。批准时为通过，其余为中性，所以它本身永远不会让必需检查失败；审查被中断或失败时以“已取消”结束并写明原因。工作流权限里需要 `checks: write`（GitHub App 则需要 Checks 读写）；没有这项权限时审查照常发布，只多一条警告。
+- **一条摘要评论**，在原处更新。标题是结论，标题下的一行写明有没有阻塞合并的问题（只有验证器确认过的严重问题才阻塞）、本次审查按严重程度发现了什么，以及之前的审查还有哪些问题未解决。接着是总结、[合并前检查](./how-it-works#合并前检查)的结果、diff 之外的问题、已修复和仍未解决的问题、[改动导读](./how-it-works#改动导读)、覆盖范围、花费和运行 id。它写明没审到的文件数、是否达到花费上限，并列出只审查了一部分的文件（审查员用完步数或停下）以及该怎么做。
 
 之后的 push **只审查有改动的部分**：自上次评审的提交以来改动过的文件，加上上次没审完的文件（任务失败、审查员用完步数、花费上限）。未改动文件里的问题原样沿用：保持打开、计入结论、不重复评论。以下情况会重新审查全部文件：上次的提交已不在分支上（force-push、rebase）、这次 push 让风险档位升高、摘要最后一次由 ocra 以外的人编辑（这时忽略它记录的状态，但 ocra 仍能认出自己没被编辑过的行内评论）、或者传了 `--full`。只改变运行哪些审查员（`reviewers`、`--reviewers`、`--ultra`）不会；请传一次 `--full`。摘要会写明本次属于哪种审查以及原因。
 
@@ -115,13 +124,17 @@ jobs:
 - 这次没被报告、而代码没变的问题列为**本次未复现**：模型运行有波动，所以它保持打开，按原严重程度计入结论，直到代码被修改或被驳回。同样的代码得到同样的结论。
 - 所在文件这次没被审查的问题列为**未重新检查**，保持打开。
 
-由维护者来做主。维护者，即有写权限（admin、maintain 或 write）且不是 PR 作者的人，resolve 评论串、回复 `/ocra dismiss`，或者回复以明确的拒绝开头（"won't fix"、"will not fix"、"by design"、"false positive"、"not a bug"、"working as intended"、"intended behavior"）且不是问句，就驳回了这条问题。被驳回的问题在这个 PR 里不再计入，除非之后的运行以更高严重程度发现它。这些词出现在回复其他位置（"this is not intended, good catch"、"is this by design?"）不算，"I disagree" 也不算。这些人的其他回复会在问题再次出现时交给 Judge；Judge 可以凭具体理由丢弃它，但已确认的 critical 不行。作者的回复不会交给 Judge，也不能驳回；被别人编辑过的回复不算数。没有行内评论串的问题无法驳回，改用 [`ocra memory`](./cli#ocra-memory) 让它静默：`.ocra/memory.json` 进入 base 分支后，不论严重程度，每个 PR 都不再报告它。
+由维护者来做主。维护者，即有写权限（admin、maintain 或 write）且不是 PR 作者的人，resolve 评论串、回复 `@ocra-cloud dismiss`，或者回复以明确的拒绝开头（"won't fix"、"will not fix"、"by design"、"false positive"、"not a bug"、"working as intended"、"intended behavior"）且不是问句，就驳回了这条问题。被驳回的问题在这个 PR 里不再计入，除非之后的运行以更高严重程度发现它。这些词出现在回复其他位置（"this is not intended, good catch"、"is this by design?"）不算，"I disagree" 也不算。这些人的其他回复会在问题再次出现时交给 Judge；Judge 可以凭具体理由丢弃它，但已确认的 critical 不行。作者的回复不会交给 Judge，也不能驳回；被别人编辑过的回复不算数。没有行内评论串的问题无法驳回，改用 [`ocra memory`](./cli#ocra-memory) 让它静默：`.ocra/memory.json` 进入 base 分支后，不论严重程度，每个 PR 都不再报告它。
 
 ### 可提交的建议
 
-一条问题可以带一个修复（fix）：替换它所指那几行的代码。这时它的行内评论末尾有一个建议块，有写权限的人可以一键提交（**Commit suggestion**，或批量提交）。只有评论正好落在被替换的行上时才给出，摘要里从不给；代码要么原样发布，要么不发：含有 HTML 注释开头、`/ocra`、回车符、控制字符或双向文本字符，或者超过 20,000 个字符时，不附建议块，问题照常发布。建议是模型的提议，提交前请先读一遍。
+行内评论的第一行是问题的标题，下一行是严重程度、审查者以及 Verify 是否确认；然后是哪里出错、建议的修复，以及审查者核实过的事实（折叠在 **Evidence** 下）。
 
-**计划中：**目前还没有审查员会产生修复，这要等一次经过评估的提示词修改（[ADR-0029](https://github.com/jma49/Open-CR-Agent/blob/main/docs/adr/0029-committable-suggestions.md)）。在那之前，评论以文字形式给出建议。
+审查由编程 agent 运行时（[`codex` runtime](./providers)），ocra 会在自己名字后面标出这个 agent，写作 `ocra · Codex`：摘要评论的标题、每条行内评论的末尾和检查标题的开头都会带上。评论仍由 ocra 的账号发出。
+
+一条问题可以带一个修复（fix）：替换它所指那几行的代码。这时它的行内评论里有一个建议块，有写权限的人可以一键提交（**Commit suggestion**，或批量提交）。只有评论正好落在被替换的行上时才给出，摘要里从不给；代码要么原样发布，要么不发：含有 HTML 注释开头、`@ocra-cloud` 或 `/ocra`、回车符、控制字符或双向文本字符，或者超过 20,000 个字符时，不附建议块，问题照常发布。建议是模型的提议，提交前请先读一遍。
+
+修复来自 [Fix 阶段](./how-it-works)，它默认关闭，由 [`fixes`](./configuration) 或 `--fixes` 开启（[ADR-0058](https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/adr/0058-checked-fix-proposals.md)）；不开启时，评论以文字形式给出建议。
 
 ## 代码扫描
 
@@ -129,7 +142,9 @@ jobs:
 
 ```yaml
 permissions:
+  checks: write
   contents: read
+  issues: read
   pull-requests: write
   security-events: write
 
@@ -141,7 +156,7 @@ jobs:
         with:
           fetch-depth: 0
       - id: ocra
-        uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+        uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         with:
           sarif: true
         env:
@@ -161,16 +176,18 @@ jobs:
 
 ### 导入分析工具的结果
 
-先运行 Semgrep、CodeQL 或其他能写 SARIF 的分析工具，再用 `--import-sarif` 传入日志：落在改动上的结果会和 ocra 自己的问题一起核查和裁决（[SARIF 输入](./cli#sarif-输入)）。ocra 自己不运行任何工具。
+先运行 Semgrep、CodeQL 或其他能写 SARIF 的分析工具，再用 `--import-sarif` 传入日志：落在改动上的结果会和 ocra 自己的问题一起核查和裁决（[SARIF 输入](./cli#sarif-输入)）。想让 ocra 自己运行 Semgrep（用随它发布的规则），并把结果作为证据交给审查员，就在 runner 上装好 Semgrep（`pipx install semgrep`），再打开 [`analyzers.semgrep`](./configuration#分析器)。
 
 ```yaml
       - run: pipx run semgrep scan --config p/default --metrics=off --sarif --output semgrep.sarif
-      - uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         with:
           args: --import-sarif semgrep.sarif
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 ```
+
+噪音多的工具改用 `--sarif-evidence` 传入日志：审查员会看到落在改动上和改动附近的结果，只报告自己确认过的（[SARIF 作为证据](./cli#sarif-作为证据)）。
 
 导入用 Semgrep 1.178.0 的日志测试过；这个 workflow 还没在 CI 里端到端跑过。
 
@@ -179,7 +196,7 @@ jobs:
 要合并被 ocra 拦下的改动，由作者以外、有写权限的人评论：
 
 ```
-/ocra override <完整的 head commit id> <理由>
+@ocra-cloud override <完整的 head commit id> <理由>
 ```
 
 对这个 commit，退出码从 `1` 变成 `0`，`fail-on-concerns` 通过，`requestChanges` 的请求撤回。结论仍是 `significant_concerns`；摘要写明谁、以什么理由放行，并给出带 commit id、可直接复制的命令。新的 push 需要重新放行。要求完整 id，是因为专门构造的 commit 能撞上短前缀。作者不能放行自己的 PR，被他人编辑进评论的命令不算数，审查不完整（退出码 `3`）绝不会被放行。
@@ -190,9 +207,178 @@ jobs:
 
 </Callout>
 
+## 让 ocra 记住
+
+任何有写权限的人（包括作者）都可以在 PR 上评论：
+
+```
+@ocra-cloud remember 金额一律用整数分，绝不解析成浮点数。
+```
+
+评论的其余部分就是这条备注。审查本身不处理它；[`ocra learn remember --pr <n>`](./cli#从-pull-request-备注) 用每条备注和它提到的 diff 文件起草 learning，`--propose` 通过 pull request 写回。没有写权限的人的备注、被他人编辑过的评论和 ocra 自己的摘要都不算数。
+
+### 从历史和备注中学习
+
+设置 `learn` 输入后，Action 不做审查，而是起草 learning 并开成 pull request（[`ocra learn ... --propose`](./cli#通过-pull-request-写回)）：`mine` 从修复提交起草，适合定时运行；`remember` 从评论所在 PR 的备注起草。下面的 workflow 两者都做：
+
+```yaml
+name: ocra learn
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: read
+  pull-requests: write
+
+jobs:
+  learn:
+    # 评论触发时，只处理有写权限的人在 PR 上发的 @ocra-cloud remember；
+    # ocra 起草前会再检查一次。
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, '@ocra-cloud remember') ||
+        startsWith(github.event.comment.body, '@ocra remember') ||
+        startsWith(github.event.comment.body, '/ocra remember')) &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    concurrency:
+      group: ocra-learn
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
+        with:
+          learn: ${{ github.event_name == 'schedule' && 'mine' || 'remember' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+```
+
+- **token 决定合并方式。** 用 workflow 自己的 token 开的 pull request 不会触发任何 workflow，必需的检查永远不会报告结果：使用 `github.token` 时，Action 会传 `--require-review`，把 pull request 留给人合并，并给出提示。把 GitHub App 的安装 token（contents 和 pull request 写权限）作为 `github-token` 传入，例如用 `actions/create-github-app-token` 生成，它就会在检查通过后合并。分支规则要求审批时，仍要等人审批。
+- **允许 Actions 开 pull request**（使用 workflow 自己的 token 时）：Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests"。
+- 每份草稿是一次辅助模型调用，每次运行最多 `--max`（20）份；`args` 把 `--max 5`、`--max-cost-usd 1` 等参数传给 `ocra learn`。默认分支上、或尚未合并也未删除的提议分支上已有 learning 记录过的内容不会再起草。
+
+## 向 ocra 提问
+
+有写权限的人可以在评论里提问，对话区或 diff 的某一行上都可以：
+
+```
+@ocra-cloud 上限是负数时，这里为什么会一直重试？
+```
+
+ocra 会在同一个讨论里回答（[`ocra reply`](./cli#ocra-reply)）：一次模型调用，依据描述、讨论和被评论的文件，不做审查。没有写权限的人的评论、被他人编辑过的评论、ocra 自己的评论、已经回答过的评论和[命令](#评论里的命令)都不会得到回答。由[评论工作流](#评论工作流)运行。v0.10.0 新增。
+
+## 请 ocra 重新审查
+
+有写权限的人可以在 PR 上评论：
+
+```
+@ocra-cloud review
+```
+
+ocra 会像加了 `--full` 一样把整个 PR 重新审查一遍：所有文件，而不只是上次审查之后改过的部分。改了 `.ocra/config.json`、规则或审查员之后，或者上次审查没跑完时，这很有用。由[评论工作流](#评论工作流)运行；和[可以审查 fork 的工作流](#来自-fork-的-pr)一样，来自 fork 的 PR 也会审查。v0.10.0 新增。
+
+## 评论里的命令
+
+命令是有写权限的人发的评论里以 `@ocra-cloud` 开头的一行。这一写法需要 ocra 0.29.0 或更新版本；0.27.0 和 0.28.0 读 `@ocra`，更早的版本读 `/ocra`。生成评论工作流的功能需要 0.27.0 或更新版本。
+
+| 命令 | 作用 |
+|---|---|
+| `@ocra-cloud review` | 把 PR 的所有文件重新审查一遍（[见上](#请-ocra-重新审查)） |
+| `@ocra-cloud override <commit> <理由>` | 让阻塞的结论对这个提交放行（[强制放行阻塞的结论](#强制放行阻塞的结论)） |
+| `@ocra-cloud dismiss` | 在某条问题的讨论里驳回它（[会发布什么](#会发布什么)） |
+| `@ocra-cloud remember <备注>` | 给 `ocra learn remember` 留一条备注（[让 ocra 记住](#让-ocra-记住)） |
+
+其他提到 `@ocra-cloud` 的评论都算[提问](#向-ocra-提问)。每个命令以前的写法 `@ocra` 和 `/ocra` 仍然可用，但已弃用，会在之后的版本里移除。
+
+### 评论工作流
+
+`ocra init --github` 会把它写成 `.github/workflows/ocra-commands.yml`，放在审查的工作流旁边。手动添加时，放在[可以审查 fork 的工作流](#来自-fork-的-pr)旁边：
+
+```yaml
+name: ocra commands
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  checks: write
+  contents: read
+  issues: read
+  pull-requests: write
+
+jobs:
+  review:
+    # 有写权限的人在 PR 上发 @ocra-cloud review：像 --full 一样把所有文件重新审查一遍。
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '@ocra-cloud review') ||
+       startsWith(github.event.comment.body, '@ocra review') ||
+       startsWith(github.event.comment.body, '/ocra review')) &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    # 组名重复了 if: 的条件，所以其他评论各有自己的组，不会取消正在进行的审查。
+    concurrency:
+      group: >-
+        ${{
+          (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+           (startsWith(github.event.comment.body, '@ocra-cloud review') ||
+            startsWith(github.event.comment.body, '@ocra review') ||
+            startsWith(github.event.comment.body, '/ocra review')) &&
+           contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+          ) && format('ocra-{0}-review', github.event.issue.number) || github.run_id }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    steps:
+      # 检出基础分支，PR 里的任何东西都不检出。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # 私有仓库请删掉这一行：ocra 用检出时的凭据拉取 PR 的提交。
+          persist-credentials: false
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
+        with:
+          args: --max-cost-usd 2
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+  reply:
+    # 有写权限的人的其他 @ocra-cloud 提及，在同一个讨论里回答。ocra 会再检查一遍，每条评论只回答一次。
+    if: >-
+      (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request) &&
+      contains(github.event.comment.body, '@ocra') &&
+      !startsWith(github.event.comment.body, '@ocra-cloud review') &&
+      !startsWith(github.event.comment.body, '@ocra review') &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    concurrency:
+      group: ocra-reply-${{ github.event.comment.id }}
+    runs-on: ubuntu-latest
+    steps:
+      # 检出基础分支，PR 里的任何东西都不检出。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
+        with:
+          reply: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+```
+
+- **保留审查 job 的 concurrency 组名里的条件**：它和可以审查 fork 的工作流共用组 `ocra-<编号>-review`，如果只写 `ocra-<编号>-review`，PR 上的每条其他评论都会取消正在进行的审查。配合上面组名为 `ocra-<编号>` 的 `pull_request` 工作流时，改用 `format('ocra-{0}', github.event.issue.number)`；`ocra init --github --same-repo-only` 就是这样写的。
+- **由工作流决定谁能触发。** `issue_comment` 运行的是默认分支上的工作流文件，带着你的密钥，所以 PR 改不了谁能触发；评论的文字不会传给 Action，它只知道要审查哪个 PR、回答哪条评论。
+- **PR 里的任何东西都不会运行**，和 `pull_request_target` 一样：检出的是你的默认分支，ocra 把 PR 的提交当作 git 对象读取。
+- **override、dismiss 和 remember 不需要单独的工作流**：下一次审查会读取它们，`ocra learn` 读取备注。发这些命令的评论会启动 reply job，但它什么也不回答。
+
 ## PR 能改变什么、不能改变什么
 
-`.ocra/config.json`、`.ocra/rules.json`、`.ocra/memory.json` 和 `AGENTS.md` 都从 **base** 提交读取，仓库插件从不加载。diff、标题和描述作为[不可信的数据](./security#不可信的输入)交给审查员。
+`.ocra/config.json`、`.ocra/rules.json`、`.ocra/rules.md`、`.ocra/memory.json`、`.ocra/learnings/` 和 `AGENTS.md` 都从 **base** 提交读取，仓库插件从不加载。diff、标题和描述作为[不可信的数据](./security#不可信的输入)交给审查员。
 
 ## 来自 fork 的 PR
 
@@ -205,7 +391,9 @@ on:
     types: [opened, synchronize, reopened, labeled]
 
 permissions:
+  checks: write
   contents: read
+  issues: read
   pull-requests: write
 
 jobs:
@@ -234,7 +422,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         with:
           args: --max-cost-usd 2
         env:
@@ -256,7 +444,7 @@ GitHub 提醒慎用 `pull_request_target`，是因为构建 PR 代码的 job 会
 有推送权限的人推送的 workflow 会拿到仓库的 secret，它的 `GITHUB_TOKEN` 以 ocra 默认信任的 `github-actions[bot]` 身份发言。要让审查不在他们手里，把三样东西放到只有默认分支才能触及的地方：
 
 1. **放 secret 的环境。**创建一个环境，比如 `ocra-review`（Settings → Environments），在 Deployment branches and tags 里只允许默认分支。把模型密钥移到这里，删掉仓库级的 secret。在默认分支上运行的 `pull_request_target` 任务能拿到它；其他分支上推送的 workflow 和 `on: pull_request` 都拿不到。
-2. **ocra 自己的账号。**创建一个 GitHub App，仓库权限给 Pull requests（读写）和 Contents（只读），并安装到仓库上。私钥存为环境 secret `OCRA_APP_KEY`，client ID 存为变量 `OCRA_APP_CLIENT_ID`。在默认分支上把 `github.botLogin` 设为这个 App 的账号，比如 `{ "github": { "botLogin": "my-ocra[bot]" } }`，于是以 `github-actions[bot]` 身份发的摘要一律不算数。
+2. **ocra 自己的账号。**创建一个 GitHub App，仓库权限给 Pull requests（读写）、Checks（读写）和 Contents（只读），并安装到仓库上。私钥存为环境 secret `OCRA_APP_KEY`，client ID 存为变量 `OCRA_APP_CLIENT_ID`。在默认分支上把 `github.botLogin` 设为这个 App 的账号，比如 `{ "github": { "botLogin": "my-ocra[bot]" } }`，于是以 `github-actions[bot]` 身份发的摘要一律不算数。
 3. **workflow 和配置需要审查。**保护默认分支，并要求 `.github/workflows/` 和 `.ocra/` 的改动经过代码负责人审查（CODEOWNERS）。
 
 ```yaml
@@ -299,7 +487,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jma49/Open-CR-Agent@6d4d4a21b6334c086e0f884c240d550b2e4c1f46 # v0.7.0
+      - uses: ocrahq/Open-CR-Agent@cd102c1b0921d1583baf21b008919e3189970a6a # v0.33.1
         with:
           github-token: ${{ steps.app.outputs.token }}
           args: --max-cost-usd 2
@@ -307,7 +495,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-[上面](#来自-fork-的-pr)关于 `pull_request_target` 的规则照样适用。这套配置还没有完整跑过；如果某一步失败，请[提 issue](https://github.com/jma49/Open-CR-Agent/issues/new/choose)。
+[上面](#来自-fork-的-pr)关于 `pull_request_target` 的规则照样适用。这套配置还没有完整跑过；如果某一步失败，请[提 issue](https://github.com/ocrahq/Open-CR-Agent/issues/new/choose)。
 
 ## 配置
 
@@ -315,7 +503,7 @@ jobs:
 { "github": { "requestChanges": false, "botLogin": "github-actions[bot]" } }
 ```
 
-`botLogin` 是哪个账号发的摘要才算 ocra 之前的评审；用别的 token 发布时改成对应账号。即使 ocra 用某个人的 token 发布，它自己的摘要和模型文字里的 `/ocra override` 等命令也永远不算数。
+`botLogin` 是哪个账号发的摘要才算 ocra 之前的评审；用别的 token 发布时改成对应账号。即使 ocra 用某个人的 token 发布，它自己的摘要和模型文字里的 `@ocra-cloud override` 等命令也永远不算数。
 
 ## 在命令行里使用
 
@@ -325,4 +513,4 @@ ocra review --pr 42               # 审查并打印，和本地审查一样
 ocra review --pr 42 --publish     # 同时发布评审
 ```
 
-token 来自 `GITHUB_TOKEN` 或 `GH_TOKEN`；GitHub Enterprise 请设置 `GITHUB_API_URL`（例如 `https://github.example.com/api/v3`）并传 `--repo`。仓库来自 `--repo owner/name`、`GITHUB_REPOSITORY` 或指向 github.com 的 `origin` 远端。缺少的 PR commit 由 ocra 自动拉取。
+token 来自 `GITHUB_TOKEN` 或 `GH_TOKEN`；GitHub Enterprise Server 请设置 `GITHUB_API_URL`（例如 `https://github.example.com/api/v3`）。仓库来自 `--repo owner/name`、`GITHUB_REPOSITORY`，或指向 github.com、或指向 `GITHUB_API_URL` 所在服务器的 `origin` 远端。缺少的 PR commit 由 ocra 自动拉取。

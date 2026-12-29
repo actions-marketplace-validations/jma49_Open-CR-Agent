@@ -204,6 +204,53 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
+          "context": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "change_request",
+                    "changed_files",
+                    "linked_tasks",
+                    "guidelines",
+                    "rules",
+                    "accepted",
+                    "learnings",
+                    "project_docs",
+                    "diff",
+                    "callers",
+                    "analyzer",
+                    "plan",
+                    "instructions"
+                  ]
+                },
+                "tokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cut": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "duplicateTokens": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "source",
+                "tokens"
+              ],
+              "additionalProperties": false
+            }
+          },
           "inputCost": {
             "oneOf": [
               {
@@ -349,6 +396,107 @@
       "items": {
         "type": "string"
       }
+    },
+    "testEvidence": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "historyDepth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "unavailable",
+            "large_change"
+          ]
+        },
+        "suggestions": {
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "via": {
+                "maxItems": 2,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "together": {
+                "maxItems": 30,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "coChanges": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "rule": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastSharedAgo": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "pressure": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "lines": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "path",
+                  "lines",
+                  "limit"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "path",
+              "via",
+              "together",
+              "coChanges",
+              "rule"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "base",
+        "status",
+        "suggestions"
+      ],
+      "additionalProperties": false
     },
     "settings": {
       "type": "array",

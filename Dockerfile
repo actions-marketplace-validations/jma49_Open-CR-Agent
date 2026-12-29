@@ -8,8 +8,13 @@
 
 ARG OCRA_INSTALL=npm
 
+FROM scratch AS npm-dist
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-11.21.3.tgz /npm.tgz
+
 # Every stage's base, named once: a literal FROM line Dependabot can update.
-FROM node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c AS base
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS base
+RUN --mount=from=npm-dist,source=/npm.tgz,target=/tmp/npm.tgz --mount=type=tmpfs,target=/root/.npm \
+    npm install --global --offline --ignore-scripts --no-audit --no-fund /tmp/npm.tgz
 
 FROM base AS sources
 WORKDIR /src
@@ -42,6 +47,7 @@ ENV RUNNER_TEMP=/build GITHUB_OUTPUT=/build/output
 RUN set -eu; \
     mkdir -p /build /opt/ocra; touch /build/output; \
     node scripts/action-install.mjs --from-source; \
+    npm prune --omit=dev --ignore-scripts --offline --no-audit --no-fund; \
     mv /src /opt/ocra/app; \
     echo packages/cli/dist/main.js > /opt/ocra/main
 
@@ -58,7 +64,7 @@ RUN set -eu; \
     /opt/ocra/bin/ocra --version
 
 FROM base
-LABEL org.opencontainers.image.source="https://github.com/jma49/Open-CR-Agent" \
+LABEL org.opencontainers.image.source="https://github.com/ocrahq/Open-CR-Agent" \
       org.opencontainers.image.description="ocra, the multi-agent code reviewer" \
       org.opencontainers.image.licenses="Apache-2.0"
 RUN apt-get update \

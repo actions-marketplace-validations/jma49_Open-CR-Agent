@@ -10,7 +10,7 @@
   },
   "tier": "trivial",
   "verdict": "significant_concerns",
-  "summary": "4 finding(s): 4 critical, 0 warning, 0 suggestion.",
+  "summary": "",
   "coverage": [
     {
       "path": "app.ts",
@@ -293,7 +293,7 @@
   },
   "provenance": {
     "ocraVersion": "<version>",
-    "promptHash": "b9dfa2581504f18c",
+    "promptHash": "32a9ae721cad405a",
     "configHash": "0a178ae9fe934b3f",
     "sampling": {},
     "agents": {
@@ -320,6 +320,12 @@
       },
       "helper": {
         "tier": "light"
+      },
+      "writer": {
+        "tier": "standard"
+      },
+      "fixer": {
+        "tier": "standard"
       }
     }
   }

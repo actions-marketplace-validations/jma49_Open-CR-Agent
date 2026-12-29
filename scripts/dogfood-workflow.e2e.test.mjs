@@ -322,7 +322,7 @@ describe("dogfood workflow contract", () => {
     );
     const caller = readFileSync(callerPath, "utf8");
     expect(caller).toMatch(
-      /^ {4}uses: jma49\/Open-CR-Agent\/\.github\/workflows\/ocra-dogfood\.yml@main$/m,
+      /^ {4}uses: ocrahq\/Open-CR-Agent\/\.github\/workflows\/ocra-dogfood\.yml@main$/m,
     );
     expect(caller).toMatch(/^ {4}with:\n {6}model-source: openrouter\n {4}secrets:/m);
   });
@@ -331,18 +331,31 @@ describe("dogfood workflow contract", () => {
     for (const step of ["guard", "free-outcome", "cost"]) {
       expect(workflow).toMatch(
         new RegExp(
-          `uses: jma49/Open-CR-Agent/\\.github/actions/dogfood@main\n(?: {8}.*\n)*? {8}with:\n {10}step: ${step}\n`,
+          `uses: ocrahq/Open-CR-Agent/\\.github/actions/dogfood@main\n(?: {8}.*\n)*? {8}with:\n {10}step: ${step}\n`,
         ),
       );
     }
     expect(workflow).not.toMatch(/uses: \.\/\.github\/actions\/dogfood/);
   });
 
+  it("pins the same free model in the probe, review, nightly smoke and both manuals", () => {
+    const model = /^ +FREE_MODEL: (\S+:free)$/m.exec(workflow)?.[1];
+    if (!model) throw new Error("expected a pinned :free model");
+    expect(workflow).toContain(`model: ${expression("env.FREE_MODEL")}`);
+    expect(workflow).toContain('jq -n --arg model "$FREE_MODEL"');
+    const nightly = new URL("../.github/workflows/nightly-live.yml", import.meta.url);
+    expect(/^ +MODEL: (\S+)$/m.exec(readFileSync(nightly, "utf8"))?.[1]).toBe(model);
+    for (const language of ["en", "zh"]) {
+      const url = new URL(`../docs/manual/${language}/providers.mdx`, import.meta.url);
+      expect(readFileSync(url, "utf8").includes(model), language).toBe(true);
+    }
+  });
+
   it("takes the free-quota action at main, the ref it runs from itself", () => {
     // The job has no checkout of this repository; the action brings its
     // script, and a pull request's copy of either never runs here.
     expect(workflow).toMatch(
-      /^ {8}uses: jma49\/Open-CR-Agent\/\.github\/actions\/free-quota@main$/m,
+      /^ {8}uses: ocrahq\/Open-CR-Agent\/\.github\/actions\/free-quota@main$/m,
     );
   });
 

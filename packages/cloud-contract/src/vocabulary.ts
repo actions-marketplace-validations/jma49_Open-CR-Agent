@@ -22,6 +22,11 @@ export const SEVERITIES = ["critical", "warning", "suggestion"] as const;
 export const severitySchema = z.enum(SEVERITIES);
 export type Severity = z.infer<typeof severitySchema>;
 
+/** How thorough a review is: a preset of the settings it leaves unset. */
+export const REVIEW_DEPTHS = ["quick", "standard", "deep"] as const;
+export const reviewDepthSchema = z.enum(REVIEW_DEPTHS);
+export type ReviewDepth = z.infer<typeof reviewDepthSchema>;
+
 export const VERIFICATIONS = ["confirmed", "uncertain", "unchecked"] as const;
 export const verificationSchema = z.enum(VERIFICATIONS);
 export type Verification = z.infer<typeof verificationSchema>;
@@ -37,7 +42,7 @@ export const modelTierSchema = z.enum(MODEL_TIERS);
 export type ModelTier = z.infer<typeof modelTierSchema>;
 
 /** The agents that are not reviewers (ADR-0025). */
-export const AGENT_ROLES = ["verifier", "judge", "helper"] as const;
+export const AGENT_ROLES = ["verifier", "judge", "helper", "writer", "fixer"] as const;
 export const agentRoleSchema = z.enum(AGENT_ROLES);
 export type AgentRole = z.infer<typeof agentRoleSchema>;
 
@@ -45,6 +50,9 @@ export type AgentRole = z.infer<typeof agentRoleSchema>;
 export const EFFORTS = ["none", "minimal", "low", "medium", "high"] as const;
 export const effortSchema = z.enum(EFFORTS);
 export type Effort = z.infer<typeof effortSchema>;
+
+/** Which sections of AGENTS.md each review task is given (ADR-0059). */
+export const GUIDELINE_SCOPES = ["all", "matched", "reviewer"] as const;
 
 /** The built-in runtimes an account may name; a plugin runtime would load code. */
 export const RUNTIMES = ["direct", "opencode"] as const;
@@ -57,5 +65,7 @@ export type Runtime = z.infer<typeof runtimeSchema>;
  * spaces or punctuation that could mean something else.
  */
 export const REVIEWER_ID = /^[A-Za-z0-9][\w.:@-]{0,99}$/;
+/** A finding's stable id across runs. */
+export const FINGERPRINT = /^[\w:.-]{4,128}$/;
 /** A repository as the CLI uploads it: a salted SHA-256, never its name (ADR-0028). */
 export const REPO_HASH = /^[0-9a-f]{64}$/;

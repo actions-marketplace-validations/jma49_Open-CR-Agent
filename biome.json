@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.14/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
   "files": {
     "includes": [
       "**",
@@ -18,9 +18,20 @@
     "indentWidth": 2,
     "lineWidth": 100
   },
+  "markdown": {
+    "formatter": {
+      "enabled": false
+    }
+  },
+  "yaml": {
+    "formatter": {
+      "enabled": false
+    }
+  },
   "linter": {
     "rules": {
       "preset": "recommended",
+      "suspicious": { "noFocusedTests": "error", "noSkippedTests": "error" },
       "style": {
         "noDefaultExport": "error",
         "noParameterProperties": "error",
@@ -35,6 +46,10 @@
   },
   "plugins": ["./biome-plugins/error-casts.grit"],
   "overrides": [
+    {
+      "includes": ["packages/*/src/index.ts"],
+      "linter": { "rules": { "performance": { "noReExportAll": "error" } } }
+    },
     {
       "includes": ["vitest.config.ts", "commitlint.config.mjs"],
       "linter": {

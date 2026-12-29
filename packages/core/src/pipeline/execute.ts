@@ -6,10 +6,12 @@ import {
 } from "../agent/settings.js";
 import { addUsage, emptyUsage } from "../agent/usage.js";
 import { type AnchorContext, anchorFinding } from "../anchor/anchor.js";
-import type { AgentRuntime, Usage } from "../contracts.js";
+import type { AgentRuntime, ReferenceIndex, SymbolExtractor, Usage } from "../contracts.js";
+import type { GuidelineScope } from "../docs/guidelines.js";
 import type { Finding, TaskFinding } from "../domain.js";
 import type { MatrixCell } from "../matrix/matrix.js";
 import type { ReviewEvent, TaskOutcome } from "../report/report.js";
+import type { OptionalContext } from "../review/context-sources.js";
 import { findCallers } from "../review/impact.js";
 import { planBundle } from "../review/plan-phase.js";
 import { buildReviewPrompt, type ReviewPrompt } from "../review/prompt.js";
@@ -18,7 +20,7 @@ import type { ReviewPlan } from "./plan.js";
 import { stableHash } from "./provenance.js";
 import type { ReusePool } from "./resume.js";
 import { executeTask } from "./task.js";
-import { type TaskPrompt, taskPrompt } from "./task-prompt.js";
+import { type TaskPrompt, type TaskSettings, taskPrompt } from "./task-prompt.js";
 
 export interface JobResult {
   outcome: TaskOutcome;
@@ -31,9 +33,16 @@ export interface ExecuteOptions {
   runtime: AgentRuntime;
   // --ultra: a plan phase and the callers of changed symbols for every task.
   ultra?: boolean;
+  // Sources left out of every prompt (ADR-0057).
+  without?: ReadonlySet<OptionalContext>;
+  guidelineScope?: GuidelineScope;
+  // The files a security reviewer reviews in the matrix (securityReviewed).
+  securityFiles?: ReadonlySet<string>;
   taskTimeoutMs: number;
   abortGraceMs?: number | undefined;
   relocate?: AnchorContext["relocate"] | undefined;
+  symbols?: SymbolExtractor | undefined;
+  references?: ReferenceIndex | undefined;
   // One plan per reviewer and bundle, shared by --ultra's two samples.
   plans?: Map<string, Promise<PlannedBundle>>;
   emit: (event: ReviewEvent) => void;
@@ -50,11 +59,31 @@ export interface ExecuteOptions {
 
 type PlannedBundle = Awaited<ReturnType<typeof planBundle>>;
 
-// The key of a cell's inputs (taskKey), under which its answer is reported
-// and an earlier run's answer is reused.
-export function jobKey(job: MatrixCell, plan: ReviewPlan, options: ExecuteOptions): string {
+// A cell's prompt and the key of its inputs (taskKey), under which its
+// answer is reported and an earlier run's answer is reused.
+export interface PreparedJob {
+  call: AgentCallSettings;
+  task: TaskPrompt;
+  key: string;
+}
+
+export function prepareJob(
+  job: MatrixCell,
+  plan: ReviewPlan,
+  options: ExecuteOptions,
+): PreparedJob {
   const call = reviewerCall(job.reviewer, options.agents ?? {});
-  return taskKey(job, plan, taskPrompt(job, plan, options.ultra === true).prompt, call, options);
+  const task = taskPrompt(job, plan, settingsOf(options));
+  return { call, task, key: taskKey(job, plan, task.prompt, call, options) };
+}
+
+function settingsOf(options: ExecuteOptions): TaskSettings {
+  return {
+    ultra: options.ultra === true,
+    securityFiles: options.securityFiles ?? new Set(),
+    ...(options.without ? { without: options.without } : {}),
+    ...(options.guidelineScope ? { guidelineScope: options.guidelineScope } : {}),
+  };
 }
 
 // Runs one (bundle, reviewer) cell and anchors what it reports.
@@ -62,13 +91,11 @@ export async function runJob(
   job: MatrixCell,
   plan: ReviewPlan,
   options: ExecuteOptions,
-  key: string,
+  { call, task, key }: PreparedJob,
+  prepared: PreparedPrompt,
 ): Promise<JobResult> {
   const { emit } = options;
   const files = job.bundle.files.map((f) => f.newPath);
-  const call = reviewerCall(job.reviewer, options.agents ?? {});
-  const task = taskPrompt(job, plan, options.ultra === true);
-  const prepared = await preparePrompt(job, plan, options, call, task);
   emit({
     type: "task_started",
     taskId: job.taskId,
@@ -86,6 +113,8 @@ export async function runJob(
       ...call,
       systemPrompt: prepared.prompt.system,
       userPrompt: prepared.prompt.user,
+      sharedPrefixes: prepared.prompt.shared,
+      ...(job.reviewer.firstAnswerUsuallyFinal ? { firstAnswerUsuallyFinal: true } : {}),
       context: plan.context,
       timeoutMs: options.taskTimeoutMs,
     },
@@ -100,6 +129,7 @@ export async function runJob(
         }),
       onUsage: options.onUsage,
       category: job.reviewer.category,
+      citable: task.citable,
       abortGraceMs: options.abortGraceMs,
     },
   );
@@ -117,7 +147,9 @@ export async function runJob(
     usage,
   };
   if (result.error !== undefined) outcome.error = result.error;
+  if (result.quota !== undefined) outcome.quota = result.quota;
   if (result.ended !== undefined) outcome.ended = result.ended;
+  if (result.wrapUp) outcome.wrapUp = result.wrapUp;
   // A task cut off before it finished (ADR-0030) is reviewed again, not reused.
   if (result.status === "completed" && result.ended === undefined) {
     emit({ type: "task_reported", taskId: job.taskId, key, findings: result.findings });
@@ -130,8 +162,9 @@ export async function runJob(
 // for the same question: the prompt (instructions, change, bundle, rules,
 // guidelines, memory), the commits (the code around the change, which the
 // reviewer reads but the prompt does not hold), the model chain and effort,
-// --ultra (which adds a plan phase and callers, both derived from the same
-// inputs), and the caller's build and sampling.
+// --ultra (which adds a plan phase and callers; callers at the full tier,
+// like the plan, are derived from the same inputs), and the caller's build
+// and sampling.
 function taskKey(
   job: MatrixCell,
   plan: ReviewPlan,
@@ -191,31 +224,39 @@ export async function reuseJob(
   return { outcome, findings: anchored.findings, usage: emptyUsage(), warnings: anchored.warnings };
 }
 
-interface PreparedPrompt {
+export interface PreparedPrompt {
   prompt: ReviewPrompt;
   // The plan phase's, for the sample that made the call.
   usage: Usage[];
   warnings: string[];
 }
 
-// The review prompt, with a plan phase and, under --ultra, the callers of
-// changed symbols.
-async function preparePrompt(
+// The review prompt, with a plan phase and the callers of changed symbols
+// when the task gets them.
+export async function preparePrompt(
   job: MatrixCell,
   plan: ReviewPlan,
   options: ExecuteOptions,
-  call: AgentCallSettings,
-  task: TaskPrompt,
+  { call, task }: PreparedJob,
 ): Promise<PreparedPrompt> {
   const { planCall } = task;
-  if (!planCall) return { prompt: task.prompt, usage: [], warnings: [] };
-  const callers = options.ultra ? await findCallers(job.bundle.files, plan.context) : [];
+  const callers = task.callers ? await findCallers(job.bundle.files, plan.context, options) : [];
+  if (options.signal.aborted) return { prompt: task.prompt, usage: [], warnings: [] };
+  if (!planCall) {
+    const prompt = callers.length > 0 ? buildReviewPrompt({ ...task.input, callers }) : task.prompt;
+    return { prompt, usage: [], warnings: [] };
+  }
   const shared = options.plans?.get(planCall.key);
   const planning =
     shared ?? planBundle(options.runtime, job.reviewer, planCall.prompt(), options.signal, call);
   if (!shared) options.plans?.set(planCall.key, planning);
   const planned = await planning;
-  const prompt = buildReviewPrompt({ ...task.input, callers, plan: planned.plan });
+  const prompt = buildReviewPrompt({
+    ...task.input,
+    callers,
+    plan: planned.plan,
+    planPhase: "after",
+  });
   // The sample that made the call pays for it and reports its warning.
   if (shared) return { prompt, usage: [], warnings: [] };
   for (const usage of planned.usage) options.onUsage?.(usage);
@@ -235,25 +276,28 @@ async function anchorFindings(
     readNewFile: plan.context.readFile,
   };
   if (options.relocate) anchorContext.relocate = options.relocate;
-  // A finding on a file outside the bundle belongs to the task that reviews
-  // that file; keeping it would report the same issue once per bundle that
-  // happened to read the file.
-  const bundleFiles = new Set(job.bundle.files.map((f) => f.newPath));
+  // A finding on another file of the change is kept: a bug often shows where
+  // a changed caller meets a changed callee in another bundle, and dropping
+  // it lost the finding outright. A copy the task owning that file also
+  // reports shares its fingerprint, so the run keeps one (dedupeFindings).
+  // A file outside the change, or left out of an incremental review, is
+  // not under review.
+  const reviewed = new Set(plan.bundles.flatMap((b) => b.files.map((f) => f.newPath)));
   let outside = 0;
   for (const { reported, model } of reportedFindings) {
-    // Relocating a quote on a file outside the bundle would pay for an
+    // Relocating a quote on a file outside the review would pay for an
     // answer the next check throws away.
-    const context = bundleFiles.has(reported.file)
+    const context = reviewed.has(reported.file)
       ? anchorContext
       : { diffs: anchorContext.diffs, readNewFile: anchorContext.readNewFile };
     const anchor = await anchorFinding(reported, context);
     if (anchor.warning) warnings.push(`${job.taskId}: ${anchor.warning}`);
-    if (!bundleFiles.has(anchor.file)) {
+    if (!reviewed.has(anchor.file)) {
       outside += 1;
       options.emit({
         type: "finding_dropped",
         taskId: job.taskId,
-        reason: "outside_bundle",
+        reason: "outside_review",
         file: anchor.file,
         title: reported.title,
       });
@@ -268,7 +312,7 @@ async function anchorFindings(
     options.emit({ type: "finding", taskId: job.taskId, finding });
   }
   if (outside > 0) {
-    warnings.push(`${job.taskId}: dropped ${outside} finding(s) on files outside its bundle`);
+    warnings.push(`${job.taskId}: dropped ${outside} finding(s) on files outside the review`);
   }
   return { findings, warnings };
 }

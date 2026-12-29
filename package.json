@@ -13,7 +13,7 @@
     "build": "tsc -b && node scripts/mark-bins.mjs",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json && tsc -p scripts/tsconfig.json",
     "test": "vitest run",
-    "test:unit": "vitest run --project unit",
+    "test:unit": "vitest run --project 'unit*'",
     "check": "biome check --error-on-warnings .",
     "format": "biome check --write .",
     "verify": "npm run check && npm run typecheck && npm run check:api && npm run knip && npm test",
@@ -28,20 +28,28 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
-    "@biomejs/biome": "^2.5.14",
+    "@biomejs/biome": "^2.6.7",
     "@changesets/cli": "^3.0.3",
-    "@commitlint/cli": "^21.2.3",
-    "@commitlint/config-conventional": "^21.2.3",
-    "@microsoft/api-extractor": "^7.59.3",
+    "@commitlint/cli": "^21.2.4",
+    "@commitlint/config-conventional": "^21.2.4",
+    "@microsoft/api-extractor": "^7.60.1",
     "@open-cr-agent/cli": "*",
     "@open-cr-agent/core": "*",
     "@types/node": "~22.19.0",
     "@types/picomatch": "^4.0.3",
-    "@vitest/coverage-v8": "^5.0.2",
-    "knip": "^6.39.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "fast-check": "^4.11.0",
+    "knip": "^6.48.0",
     "publint": "^0.3.25",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.2"
+    "vitest": "^5.1.1",
+    "yaml": "^2.9.1"
   },
-  "packageManager": "npm@10.9.9"
+  "packageManager": "npm@11.21.3",
+  "overrides": {
+    "@microsoft/api-extractor": {
+      "minimatch": "^11.0.1"
+    },
+    "cross-spawn": "^7.1.2"
+  }
 }

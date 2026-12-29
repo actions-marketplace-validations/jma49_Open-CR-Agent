@@ -1,16 +1,25 @@
+import { resolve } from "node:path";
+import { REPOSITORY_URL } from "@open-cr-agent/cloud-contract";
+import { scipReferences, treeSitterSyntax } from "@open-cr-agent/code-graph";
 import {
   type AgentRuntime,
+  errorMessage,
+  isOcraError,
   OcraError,
+  type ReferenceIndex,
   type ResumedRun,
   type ReviewOptions,
   type ReviewReport,
-  review,
   type SarifLog,
 } from "@open-cr-agent/core";
-import { REVIEW_DEFAULTS, readResumedRun } from "@open-cr-agent/core/internal";
+import { REVIEW_DEFAULTS, readResumedRun, reviewWithHooks } from "@open-cr-agent/core/internal";
+import { firstPass } from "../../cloud/first-pass.js";
+import { LiveRelay } from "../../cloud/live.js";
 import { withCloudProviders } from "../../cloud/providers.js";
 import { type CloudReview, prepareCloudReview } from "../../cloud/review.js";
 import { agentChains } from "../../config/cli-config.js";
+import { firstReferences, graphFileReferences } from "../../graph/references.js";
+import { targetLabel } from "../../serve/review-events.js";
 import { VERSION } from "../../version.js";
 import type { ReviewArgs } from "./args.js";
 import type { ReviewDeps } from "./deps.js";
@@ -20,6 +29,8 @@ import type { ResolvedRun, ReviewIo } from "./resolve-run.js";
 import { configuredOptions } from "./review-options.js";
 import { loadSarifLogs } from "./sarif-input.js";
 import { accountOf } from "./settings-sources.js";
+import { reviewSymbols } from "./symbols.js";
+import { CHANGE_REQUEST } from "./target.js";
 
 export interface ExecutedRun {
   report: ReviewReport;
@@ -46,6 +57,7 @@ export async function executeRun(
     ? await prepareCloudReview(run.root, run.signedInCloud, run.warn, run.target.repository)
     : undefined;
   const sampling = requestedSampling(run.config, args);
+  const live = liveRelay(run, args, cloudReview, io);
   const { runtime, stopCloud } = await startRuntime(run, deps, sampling);
   const progress = new ProgressPrinter(io.err, { heartbeatMs: deps.heartbeatMs, now: deps.now });
   const { interrupt } = run;
@@ -57,15 +69,34 @@ export async function executeRun(
   });
   const started = deps.now();
   try {
-    const report = await review({
+    const report = await reviewWithHooks({
+      ...(!args.noUpload &&
+      run.signedInCloud &&
+      cloudReview?.shareFindings &&
+      run.target.repository &&
+      run.target.changeRequestNumber &&
+      run.signedInCloud.env.OCRA_SHARE_TEST_EVIDENCE === "1" &&
+      run.signedInCloud.env.OCRA_FIRST_PASS === "1"
+        ? {
+            firstPass: firstPass(run.signedInCloud, cloudReview, run.target.changeRequestNumber, {
+              root: run.root,
+              exclude: run.config.exclude,
+            }),
+          }
+        : {}),
       ...prepareReview(run, args, sampling, sarif, cloudReview),
       ...(resume ? { resume } : {}),
       signal: interrupt.signal,
       vcs: run.vcs,
       runtime,
+      symbols: reviewSymbols(deps.env),
+      syntax: treeSitterSyntax(),
+      ...referencesOf(args, deps.cwd, run.warn),
       onEvent: (event) => {
         run.registry.emit(event);
         progress.onEvent(event);
+        live?.onEvent(event, interrupt.signal.aborted);
+        deps.onEvent?.(event);
       },
     });
     return {
@@ -74,13 +105,50 @@ export async function executeRun(
       ...(cloudReview ? { cloudReview } : {}),
       started,
     };
+  } catch (error) {
+    live?.failed(isBudget(error) ? "budget" : "error", errorMessage(error));
+    throw error;
   } finally {
+    await live?.close();
     stopListening?.();
     progress.stop();
     stopCloud();
     await runtime.dispose?.();
   }
 }
+
+// Only an account that shares findings relays the run (ADR-0056), and only
+// while the review uploads.
+function liveRelay(
+  run: ResolvedRun,
+  args: ReviewArgs,
+  cloudReview: CloudReview | undefined,
+  io: ReviewIo,
+): LiveRelay | undefined {
+  if (!cloudReview?.shareFindings || !run.signedInCloud || args.noUpload) return undefined;
+  const { target } = run;
+  const number = target.changeRequestNumber;
+  const pullRequest =
+    number !== undefined && target.repository && REPOSITORY_URL.test(target.repository)
+      ? { repository: target.repository, number }
+      : undefined;
+  const label =
+    number === undefined || target.platform === "local"
+      ? targetLabel(args.target)
+      : `${CHANGE_REQUEST[target.platform]} ${target.platform === "gitlab" ? "!" : "#"}${number}`;
+  return new LiveRelay(
+    run.signedInCloud,
+    {
+      repoHash: cloudReview.repoHash,
+      source: target.platform,
+      ...(pullRequest ? { pullRequest } : {}),
+    },
+    label,
+    { notice: (message) => io.err.write(`${message}\n`), warn: run.warn },
+  );
+}
+
+const isBudget = (error: unknown) => isOcraError(error) && error.code === "BUDGET_EXHAUSTED";
 
 // The earlier run --resume names, from what ocra sealed on this machine.
 function resumedRun(run: ResolvedRun, runId: string): Promise<ResumedRun> {
@@ -95,7 +163,7 @@ function resumedRun(run: ResolvedRun, runId: string): Promise<ResumedRun> {
 }
 
 // The runtime the configuration names, with ocra Cloud's providers when signed in.
-async function startRuntime(
+export async function startRuntime(
   run: ResolvedRun,
   deps: ReviewDeps,
   sampling: ReturnType<typeof requestedSampling>,
@@ -147,7 +215,7 @@ function prepareReview(
       runId: run.session.id,
       provenance: {
         ocraVersion: VERSION,
-        configHash: configHash(config, ultra ? { ...args, ultra: true } : args, accountSettings),
+        configHash: configHash(config, ultraOf(args, ultra), accountSettings),
         sampling,
         ...accountOf(accountSettings),
       },
@@ -155,4 +223,23 @@ function prepareReview(
     ...(sarif.length > 0 ? { sarif } : {}),
     ...(cloudReview?.memory.length ? { accountMemory: cloudReview.memory } : {}),
   };
+}
+
+function referencesOf(
+  args: ReviewArgs,
+  cwd: string,
+  warn: (message: string) => void,
+): { references?: ReferenceIndex } {
+  const references = firstReferences([
+    ...(args.scip ? [scipReferences(resolve(cwd, args.scip), { warn })] : []),
+    ...(args.graph ? [graphFileReferences(resolve(cwd, args.graph), warn)] : []),
+  ]);
+  return references ? { references } : {};
+}
+
+// The hash records whether the run used --ultra, from whichever layer, and
+// not a --no-ultra that changed nothing.
+function ultraOf(args: ReviewArgs, ultra: boolean): ReviewArgs {
+  const { ultra: _flag, ...rest } = args;
+  return ultra ? { ...rest, ultra: true } : rest;
 }

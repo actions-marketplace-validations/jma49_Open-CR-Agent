@@ -1,18 +1,21 @@
 import {
   type CoverageEntry,
+  clip,
   coverageGaps,
   type Finding,
   type IncompleteEnding,
   isIncompleteReview,
   isUnfinished,
-  MAX_AGENT_STEPS,
   type PriorFinding,
   type ReviewReport,
   type Severity,
   type Verification,
 } from "@open-cr-agent/core";
-import { unconfirmedCriticals } from "@open-cr-agent/core/internal";
+import { whollyUnreviewedCount } from "@open-cr-agent/core/internal";
+import { byline } from "./byline.js";
+import { incompleteNotes } from "./incomplete-notes.js";
 import { safeMarkdown } from "./neutralize.js";
+import { standingLine } from "./standing.js";
 import { type ReviewState, SUMMARY_MARKER, writeState } from "./state.js";
 import { type SuggestionFence, suggestionBlock } from "./suggestion.js";
 
@@ -29,6 +32,11 @@ export interface PlatformText {
   authority: string;
 }
 const ICON: Record<Severity, string> = { critical: "🔴", warning: "🟠", suggestion: "🔵" };
+const SEVERITY_LABEL: Record<Severity, string> = {
+  critical: "Critical",
+  warning: "Warning",
+  suggestion: "Suggestion",
+};
 const VERIFICATION: Record<Verification, string> = {
   confirmed: "verified",
   uncertain: "unverified (verifier unsure)",
@@ -37,8 +45,8 @@ const VERIFICATION: Record<Verification, string> = {
 
 // A run that reviewed nothing has no verdict to announce, and one that missed
 // files or could not verify a critical finding says so next to its verdict.
-function headline(report: ReviewReport): string {
-  if (coverageGaps(report).nothingReviewed) return "⏸️ Not reviewed";
+function headline(report: ReviewReport, nothingReviewed: boolean): string {
+  if (nothingReviewed) return "⏸️ Not reviewed";
   const overridden =
     report.verdict === "significant_concerns" && report.changeRequest.override
       ? " · overridden"
@@ -58,7 +66,7 @@ function overrideNote(report: ReviewReport, text: PlatformText): string[] {
   }
   return [
     "",
-    `Someone with ${text.authority} other than the author can let this commit pass by commenting \`/ocra override ${report.changeRequest.headSha} <reason>\`.`,
+    `Someone with ${text.authority} other than the author can let this commit pass by commenting \`@ocra-cloud override ${report.changeRequest.headSha} <reason>\`.`,
   ];
 }
 
@@ -82,7 +90,7 @@ const VERDICT: Record<ReviewReport["verdict"], string> = {
 // File paths come from the diff, so the author controls them: a backtick or
 // newline must not end the code span and let markup through, and angle
 // brackets must not form ocra's HTML-comment markers in the raw body.
-function codeSpan(text: string): string {
+export function codeSpan(text: string): string {
   const safe = text
     .replaceAll("`", "\u02cb")
     .replace(/[\r\n]+/g, " ")
@@ -95,7 +103,7 @@ function codeSpan(text: string): string {
 // that line. A line break would continue a list item, which safeMarkdown's
 // parse does not see, and a table delimiter row there would split the code
 // spans it found on the line above.
-function safeLine(text: string): string {
+export function safeLine(text: string): string {
   return safeMarkdown(text.replace(/\r\n?|\n/g, " "));
 }
 
@@ -109,19 +117,52 @@ const TILDE_FENCE = /^ {0,3}~{3,}/m;
 
 export const FINDING_MARKER = /<!-- ocra:finding ([0-9a-f]{16}) -->/;
 
-export function inlineBody(f: Finding, fence: SuggestionFence): string {
+const MAX_EVIDENCE_ITEMS = 5;
+const MAX_EVIDENCE_CHARS = 300;
+
+// What a finding is and how far to trust it, least surprising first.
+function notes(f: Finding): string {
+  return [
+    SEVERITY_LABEL[f.severity],
+    f.reviewer,
+    verification(f),
+    ...(f.lowConfidence ? ["low confidence"] : []),
+    ...(f.preExisting ? ["pre-existing"] : []),
+  ].join(" · ");
+}
+
+// Folded: the facts behind a finding are for whoever doubts it.
+function evidenceSection(evidence: readonly string[]): string[] {
+  const facts = evidence.filter((e) => e.trim() !== "").slice(0, MAX_EVIDENCE_ITEMS);
+  if (facts.length === 0) return [];
+  return [
+    "",
+    "<details><summary>Evidence</summary>",
+    "",
+    ...facts.map((e) => `- ${safeLine(clip(e, MAX_EVIDENCE_CHARS))}`),
+    "",
+    "</details>",
+  ];
+}
+
+// The title stands alone on the first line, the notes under it in the same
+// paragraph: a backslash breaks the line on GitHub and on GitLab alike.
+export function inlineBody(f: Finding, fence: SuggestionFence, agent?: string): string {
   const parts = [
     `<!-- ocra:finding ${f.fingerprint} -->`,
-    `${ICON[f.severity]} **${safeLine(f.title)}** · ${f.severity} · ${verification(f)} · ${f.reviewer}${f.lowConfidence ? " · low confidence" : ""}`,
+    `${ICON[f.severity]} **${safeLine(f.title)}**\\`,
+    notes(f),
     "",
     safeMarkdown(f.body, { startsLine: true }),
   ];
-  if (f.suggestion) parts.push("", `**Suggestion:** ${safeMarkdown(f.suggestion)}`);
+  if (f.suggestion) parts.push("", `**Suggested fix:** ${safeMarkdown(f.suggestion)}`);
   // A `~~~` fence in model text keeps its fence through safeMarkdown, and one
   // left open would run to the end of the comment and swallow ocra's
   // suggestion block, so the fence is why the block is left out.
   const block = TILDE_FENCE.test(parts.join("\n")) ? undefined : suggestionBlock(f, fence);
   if (block) parts.push("", block);
+  parts.push(...evidenceSection(f.evidence));
+  if (agent) parts.push("", `<sub>${byline(agent)}</sub>`);
   return parts.join("\n");
 }
 
@@ -142,15 +183,20 @@ export function renderSummary({
   text,
   unattributed = 0,
 }: SummaryInput): string {
+  const gaps = coverageGaps(report);
+  const missed = whollyUnreviewedCount(gaps);
   const lines = [
-    ...verdictSection(report, text),
+    ...verdictSection(report, text, gaps.nothingReviewed),
     ...scopeNote(report),
-    ...incompleteNotes(report, text),
-    ...unattributedNote(unattributed),
-    ...outsideDiff(report.findings, commented),
-    ...memoryNotes(report.remembered),
+    ...incompleteNotes(report, text, gaps.incomplete, missed),
+    ...mergeChecksSection(report.mergeChecks),
+    ...outsideDiff(report, commented),
+    ...heldInline(report, commented),
     ...rereviewSections(report.rereview),
-    ...coverageAndCost(report),
+    ...unattributedNote(unattributed),
+    ...memoryNotes(report.remembered),
+    ...walkthroughSection(report.walkthrough),
+    ...coverageAndCost(report, missed),
   ];
   const markdown = lines.join("\n");
   const footer = `\n\n${writeState(state)}`;
@@ -160,18 +206,79 @@ export function renderSummary({
   );
 }
 
-function verdictSection(report: ReviewReport, text: PlatformText): string[] {
-  const counts = (["critical", "warning", "suggestion"] as const)
-    .map((s) => `${report.findings.filter((f) => f.severity === s).length} ${s}`)
-    .join(", ");
+// The heading, whether anything blocks, then the judge's summary: what the
+// merge waits on is answered before anything is explained, and the findings
+// themselves are on the diff.
+function verdictSection(
+  report: ReviewReport,
+  text: PlatformText,
+  nothingReviewed: boolean,
+): string[] {
+  const summary = report.summary.trim();
   return [
     SUMMARY_MARKER,
-    `## ocra review · ${headline(report)}`,
+    `## ${byline(report.agent)} review · ${headline(report, nothingReviewed)}`,
     "",
-    safeMarkdown(report.summary, { startsLine: true }),
+    standingLine(report, nothingReviewed),
     ...overrideNote(report, text),
+    ...(summary === "" ? [] : ["", safeMarkdown(summary, { startsLine: true })]),
+  ];
+}
+
+const MAX_LISTED_FILES = 10;
+
+// After what the review found: the overview describes the change, and the
+// file groups and the diagram are folded for whoever wants them before the diff.
+function walkthroughSection(walkthrough: ReviewReport["walkthrough"]): string[] {
+  if (!walkthrough) return [];
+  const files = walkthrough.groups.reduce((n, g) => n + g.files.length, 0);
+  const lines = [
     "",
-    `**${report.findings.length} finding(s)** (${counts}) · risk tier \`${report.tier}\``,
+    "### Walkthrough",
+    "",
+    safeMarkdown(walkthrough.overview, { startsLine: true }),
+    "",
+    `<details><summary>Changes in ${files} file(s)</summary>`,
+    "",
+    ...walkthrough.groups.map(walkthroughGroup),
+    "",
+    "</details>",
+  ];
+  if (walkthrough.diagram) {
+    lines.push(
+      "",
+      "<details><summary>Sequence diagram</summary>",
+      "",
+      "```mermaid",
+      walkthrough.diagram,
+      "```",
+      "",
+      "</details>",
+    );
+  }
+  return lines;
+}
+
+function walkthroughGroup(group: { title: string; files: string[]; note: string }): string {
+  const shown = group.files.slice(0, MAX_LISTED_FILES).map(codeSpan).join(" · ");
+  const more = group.files.length - MAX_LISTED_FILES;
+  const files = more > 0 ? `${shown} and ${more} more` : shown;
+  const note = group.note === "" ? "" : `: ${safeLine(group.note)}`;
+  return `- **${safeLine(group.title)}**${note}\n  ${files}`;
+}
+
+const OUTCOME_LABEL = { passed: "Passed", failed: "Failed", inconclusive: "Inconclusive" } as const;
+
+function mergeChecksSection(results: ReviewReport["mergeChecks"]): string[] {
+  if (!results?.length) return [];
+  return [
+    "",
+    "### Pre-merge checks",
+    "",
+    ...results.map(
+      (r) =>
+        `- **${OUTCOME_LABEL[r.outcome]}**: ${safeLine(r.instruction)}${r.reason === "" ? "" : `\n  ${safeLine(r.reason)}`}`,
+    ),
   ];
 }
 
@@ -183,72 +290,55 @@ function scopeNote(report: ReviewReport): string[] {
   return [];
 }
 
-// Unverified criticals that cap the verdict, and what the run did not check.
-function incompleteNotes(report: ReviewReport, text: PlatformText): string[] {
-  const lines: string[] = [];
-  const unverified = unconfirmedCriticals(report);
-  if (unverified > 0) {
-    lines.push(
-      "",
-      `${unverified} critical finding(s) are not verified, so they cap the verdict at minor issues.`,
-    );
-  }
-  if (report.unverifiedCriticals > 0) {
-    lines.push(
-      "",
-      `**Incomplete:** verification failed or ran out of budget for ${report.unverifiedCriticals} critical finding(s); check them yourself.`,
-    );
-  }
-  // The CLI's partly-reviewed.ts says the same for a terminal; this one names
-  // the platform and points at the next review.
-  const { notReviewed, incomplete } = coverageGaps(report);
-  const gaps: string[] = [];
-  const missed = notReviewed - incomplete.step_cap - incomplete.stopped_early;
-  if (missed > 0) {
-    const limit = report.spendLimit?.reached
-      ? `; the spend limit of $${report.spendLimit.usd} was reached`
-      : "";
-    gaps.push(`**Incomplete:** ${missed} selected file(s) were not reviewed${limit}.`);
-  }
-  if (incomplete.step_cap > 0) {
-    gaps.push(
-      `**Incomplete:** ${incomplete.step_cap} selected file(s) were only partly reviewed: a reviewer used all ${MAX_AGENT_STEPS} of its steps before it finished them. The step limit is fixed; a smaller ${text.changeRequest} gives each file more of them.`,
-    );
-  }
-  if (incomplete.stopped_early > 0) {
-    gaps.push(
-      `**Incomplete:** ${incomplete.stopped_early} selected file(s) were only partly reviewed: a reviewer stopped with steps left, without saying it had finished them. Run the review again, or use a stronger model if it keeps stopping.`,
-    );
-  }
-  const last = gaps.pop();
-  if (last !== undefined) {
-    for (const gap of gaps) lines.push("", gap);
-    lines.push(
-      "",
-      `${last} They are listed under Coverage and cost, and the next review of this ${text.changeRequest} includes them.`,
-    );
-  }
-  return lines;
-}
-
 function unattributedNote(unattributed: number): string[] {
   if (unattributed <= 0) return [];
   return [
     "",
-    `${unattributed} resolved thread(s) of ocra's did not dismiss their finding: nothing says who resolved them, as when a push resolves outdated threads. To dismiss a finding, answer its thread with \`/ocra dismiss\` or "won't fix".`,
+    `${unattributed} resolved thread(s) of ocra's did not dismiss their finding: nothing says who resolved them, as when a push resolves outdated threads. To dismiss a finding, answer its thread with \`@ocra-cloud dismiss\` or "won't fix".`,
   ];
 }
 
-function outsideDiff(findings: readonly Finding[], commented: ReadonlySet<string>): string[] {
-  const inSummary = findings.filter((f) => !commented.has(f.fingerprint));
+function summaryLine(f: Finding): string {
+  return `- ${ICON[f.severity]} **${safeLine(f.title)}** · ${location(f)} · ${verification(f)}${f.lowConfidence ? " · low confidence" : ""}${f.preExisting ? " · pre-existing" : ""}\\\n  ${safeLine(f.body)}`;
+}
+
+function heldFingerprints(report: ReviewReport): Set<string> {
+  return new Set(report.inline?.held.map((h) => h.fingerprint));
+}
+
+function outsideDiff(report: ReviewReport, commented: ReadonlySet<string>): string[] {
+  const held = heldFingerprints(report);
+  const inSummary = report.findings.filter(
+    (f) => !commented.has(f.fingerprint) && !held.has(f.fingerprint),
+  );
   if (inSummary.length === 0) return [];
+  return ["", "### Findings outside the diff", ...inSummary.map(summaryLine)];
+}
+
+// The findings the inline policy held back (ADR-0076), folded: whoever chose
+// fewer comments still finds every finding here, in the policy's order.
+function heldInline(report: ReviewReport, commented: ReadonlySet<string>): string[] {
+  const inline = report.inline;
+  if (!inline) return [];
+  const byFingerprint = new Map(report.findings.map((f) => [f.fingerprint, f]));
+  const shown = inline.held.flatMap((h) => {
+    const f = byFingerprint.get(h.fingerprint);
+    return f && !commented.has(f.fingerprint) ? [{ f, reason: h.reason }] : [];
+  });
+  if (shown.length === 0) return [];
+  const below = shown.filter((s) => s.reason === "below_floor").length;
+  const over = shown.length - below;
+  const why = [
+    ...(below > 0 ? [`${below} below the ${inline.minSeverity} severity floor`] : []),
+    ...(over > 0 ? [`${over} past the limit of ${inline.maxComments} inline comment(s)`] : []),
+  ].join(", ");
   return [
     "",
-    "### Findings outside the diff",
-    ...inSummary.map(
-      (f) =>
-        `- ${ICON[f.severity]} ${location(f)} **${safeLine(f.title)}** _(${verification(f)}${f.lowConfidence ? ", low confidence" : ""})_: ${safeLine(f.body)}`,
-    ),
+    `<details><summary>${shown.length} finding(s) not posted inline: ${why}</summary>`,
+    "",
+    ...shown.map((s) => summaryLine(s.f)),
+    "",
+    "</details>",
   ];
 }
 
@@ -326,7 +416,7 @@ function openList(title: string, intro: string, findings: readonly PriorFinding[
   ];
 }
 
-function coverageAndCost(report: ReviewReport): string[] {
+function coverageAndCost(report: ReviewReport, missed: number): string[] {
   const unfinished = report.coverage.filter(isUnfinished);
   const count = (status: string) => report.coverage.filter((c) => c.status === status).length;
   const partly = count("incomplete");
@@ -337,15 +427,25 @@ function coverageAndCost(report: ReviewReport): string[] {
     "",
     "<details><summary>Coverage and cost</summary>",
     "",
-    `${count("reviewed")} reviewed${partly > 0 ? ` · ${partly} partly reviewed` : ""} · ${count("unchanged")} unchanged since the last review · ${unfinished.length - partly} not reviewed · ${count("excluded")} excluded · ${inputTokens} in / ${outputTokens} out tokens · $${costUsd.toFixed(4)}${spendLimitNote(report)} · run ${codeSpan(report.runId)}`,
+    `${count("reviewed")} reviewed${partly > 0 ? ` · ${partly} partly reviewed` : ""} · ${count("unchanged")} unchanged since the last review · ${missed} not reviewed · ${count("excluded")} excluded · ${inputTokens} in / ${outputTokens} out tokens · $${costUsd.toFixed(4)}${spendLimitNote(report)} · run ${codeSpan(report.runId)}`,
     ...unfinished.map((c) => `- ${unfinishedLabel(c)}: ${codeSpan(c.path)}`),
+    ...analyzerLines(report.analyzerEvidence ?? []),
     "",
     "</details>",
   ];
 }
 
+// The tool's name and version come from its log, which the change can shape.
+function analyzerLines(used: NonNullable<ReviewReport["analyzerEvidence"]>): string[] {
+  return used.map(
+    (u) =>
+      `- ${codeSpan([u.tool, u.version].filter(Boolean).join(" "))} gave the reviewers ${u.results} result(s) to check`,
+  );
+}
+
 const PARTLY: Record<IncompleteEnding, string> = {
   step_cap: "partly reviewed (out of steps)",
+  context_window: "partly reviewed (context window full)",
   stopped_early: "partly reviewed (stopped early)",
 };
 

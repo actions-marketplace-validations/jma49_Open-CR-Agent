@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { AgentRuntime, AgentTaskSpec } from "../contracts.js";
+import type {
+  AgentRuntime,
+  AgentTaskSpec,
+  CompletionRequest,
+  SymbolExtractor,
+} from "../contracts.js";
+import { PLAN_INSTRUCTIONS } from "../review/plan-phase.js";
+import { correctnessReviewer } from "../review/reviewers/correctness.js";
+import { securityReviewer } from "../review/reviewers/security.js";
 import { previewReview } from "./preview.js";
 import { patch, vcs } from "./run.fakes.js";
 import { review, reviewWithHooks } from "./run.js";
@@ -22,15 +30,14 @@ function runtime(plan: () => Promise<string>): AgentRuntime & { prompts: AgentTa
       yield { type: "done", taskId: spec.taskId };
     },
     complete: async (request) => {
-      if (request.system.includes("prepare one reviewer's pass"))
-        return { text: await plan(), usage };
+      if (request.user.endsWith(PLAN_INSTRUCTIONS)) return { text: await plan(), usage };
       return { text: "{}", usage };
     },
   };
 }
 
-function change() {
-  const adapter = vcs({}, patch("src/retry.ts", "export function parseRetries(x) { return x; }"));
+function change(path = "src/retry.ts") {
+  const adapter = vcs({}, patch(path, "export function parseRetries(x) { return x; }"));
   adapter.searchCode = async () => [
     { path: "src/api.ts", line: 12, text: "const n = parseRetries(header);" },
   ];
@@ -71,10 +78,64 @@ describe("review --ultra", () => {
     expect(report.warnings.some((w) => w.includes("plan phase for correctness failed"))).toBe(true);
   });
 
-  it("adds neither outside --ultra", async () => {
+  it("adds neither outside --ultra below the full tier", async () => {
     const rt = runtime(async () => "- plan");
-    await review({ vcs: change(), runtime: rt, stages: { verify: false } });
+    const report = await review({ vcs: change(), runtime: rt, stages: { verify: false } });
+    expect(report.tier).not.toBe("full");
     expect(rt.prompts[0]?.userPrompt).not.toMatch(/<ocra_callers>|<ocra_review_plan>/);
+  });
+
+  it("shows the callers, without a plan, at the full tier in default mode", async () => {
+    const rt = runtime(async () => "- plan");
+    const adapter = change("src/auth/retry.ts");
+    const report = await review({ vcs: adapter, runtime: rt, stages: { verify: false } });
+    expect(report.tier).toBe("full");
+    expect(rt.prompts.length).toBeGreaterThan(0);
+    for (const { userPrompt } of rt.prompts) {
+      expect(userPrompt).toContain("src/api.ts:12: const n = parseRetries(header);");
+      expect(userPrompt).not.toContain("<ocra_review_plan>");
+    }
+  });
+
+  it("finds changed symbols and their uses with the review's symbol extractor", async () => {
+    const rt = runtime(async () => "- plan");
+    const adapter = vcs(
+      {
+        "src/retry.ts": "keep\nexport function parseRetries(x) { return x; }\n",
+        "src/api.ts":
+          "// parseRetries\nexport function handle(h) {\n  return parseRetries(h);\n}\n",
+      },
+      patch("src/retry.ts", "export function parseRetries(x) { return x; }"),
+    );
+    adapter.searchCode = async (literal) =>
+      literal === "parseRetries"
+        ? [
+            { path: "src/api.ts", line: 1, text: "// parseRetries" },
+            { path: "src/api.ts", line: 3, text: "  return parseRetries(h);" },
+          ]
+        : [];
+    const symbols: SymbolExtractor = {
+      symbols: async (path) =>
+        path === "src/api.ts"
+          ? {
+              definitions: [{ name: "handle", kind: "function", startLine: 2, endLine: 4 }],
+              uses: new Map([["parseRetries", [3]]]),
+            }
+          : {
+              definitions: [{ name: "parseRetries", kind: "function", startLine: 2, endLine: 2 }],
+              uses: new Map(),
+            },
+    };
+    await review({
+      vcs: adapter,
+      runtime: rt,
+      symbols,
+      stages: { verify: false },
+      mode: { ultra: true },
+    });
+    const prompt = rt.prompts[0]?.userPrompt ?? "";
+    expect(prompt).toContain("src/api.ts:3 (in handle): return parseRetries(h);");
+    expect(prompt).not.toContain("src/api.ts:1");
   });
 
   it("keeps model and repository text inside the new sections", async () => {
@@ -110,18 +171,26 @@ describe("review --ultra", () => {
     expect(prompt).not.toContain("<ocra_callers>");
   });
 
-  it("sends the planner the bundle without the instruction to report findings", async () => {
-    const planPrompts: string[] = [];
+  it("asks for the plan as the reviewer, in the words its review opens with", async () => {
+    const plans: CompletionRequest[] = [];
     const rt = runtime(async () => "- check it");
     const complete = rt.complete?.bind(rt);
     rt.complete = async (request, signal) => {
-      if (request.system.includes("prepare one reviewer's pass")) planPrompts.push(request.user);
+      if (request.user.endsWith(PLAN_INSTRUCTIONS)) plans.push(request);
       return complete ? complete(request, signal) : { text: "", usage };
     };
     await review({ vcs: change(), runtime: rt, stages: { verify: false }, mode: { ultra: true } });
-    expect(planPrompts).toHaveLength(1);
-    expect(planPrompts[0]).toContain("<ocra_review_files>");
-    expect(planPrompts[0]).not.toContain("report_finding");
+
+    expect(plans).toHaveLength(1);
+    const [plan] = plans;
+    const [task] = rt.prompts;
+    const filesEnd = plan?.sharedPrefixes?.at(-1) ?? 0;
+    expect(plan?.system).toBe(task?.systemPrompt);
+    expect(plan?.user.slice(0, filesEnd)).toMatch(/<\/ocra_review_files>$/);
+    expect(task?.userPrompt.slice(0, filesEnd)).toBe(plan?.user.slice(0, filesEnd));
+    expect(task?.sharedPrefixes?.at(-1)).toBe(filesEnd);
+    // The planner is not told to report findings.
+    expect(plan?.user.slice(filesEnd)).not.toContain("report_finding");
   });
 
   it("counts plan calls in --plan, once per cell under --ultra", async () => {
@@ -134,5 +203,16 @@ describe("review --ultra", () => {
     const reviews = preview.tasks.reduce((sum, t) => sum + t.promptTokens, 0);
     expect(preview.promptTokens).toBe(reviews + (preview.tasks[0]?.planPromptTokens ?? 0));
     expect((await previewReview({ vcs: change() })).planCalls).toBe(0);
+  });
+
+  it("plans a large bundle only for a reviewer that works bundle by bundle", async () => {
+    const diff = patch("src/auth/retry.ts", `export const retries = "${"3".repeat(40_000)}";`);
+    const preview = await previewReview({
+      vcs: vcs({}, diff),
+      reviewers: [correctnessReviewer, securityReviewer],
+    });
+    const planned = preview.tasks.filter((t) => t.planPromptTokens !== undefined);
+    expect(preview.tasks.map((t) => t.reviewer)).toContain("security");
+    expect(planned.map((t) => t.reviewer)).toEqual(["correctness"]);
   });
 });

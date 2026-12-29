@@ -1,6 +1,7 @@
 ---
 title: Evaluation
 description: Measure review quality on AACR-Bench and on ocra's golden cases with ocra-eval.
+icon: FlaskConical
 ---
 
 `ocra-eval` replays [AACR-Bench](https://github.com/alibaba/aacr-bench): 200 real pull requests from 50 open-source projects in 10 languages, with 1,505 expert-verified review comments as ground truth. Results so far are on [Measured quality](./quality).
@@ -29,12 +30,17 @@ node packages/eval/dist/main.js score .ocra/eval/baseline                       
 | `--retry-failed` | Review again PRs that failed in an earlier attempt, on a rate limit for example; when that attempt's session is still in the clone, with `ocra review --resume`, so only its unfinished tasks run. The PR's `usage` is then both attempts' |
 | `--reviewers` | Passed to `ocra review --reviewers`, for comparing reviewer sets |
 | `--ultra` | Passed to `ocra review --ultra` (recall mode, about twice the cost); recorded in the run |
+| `--guidelines <scope>` | Passed to `ocra review --guidelines` (`all`, `matched`, `reviewer`), to compare what the guidelines are worth to each reviewer |
+| `--without <sources>` | Passed to `ocra review --without`: leave these context sources out of every prompt, for a per-source ablation (see [Context by source](#context-by-source-free)) |
+| `--fixes` | Passed to `ocra review --fixes`; a golden run's `summary.md` and `summary.json` (`golden.fixes`) count the findings that carried a fix, and how many of those findings were right or wrong. Whether each fix is right is not scored yet |
 | `--config` | Passed to `ocra review --config`: your configuration file (declared providers, limits) |
+| `--setup single-agent` | Review with one top-tier reviewer that covers every concern, with no verifier and no judge: the baseline a change to the specialists is compared with (`compare` or `verdict` with `--allow-mixed`). The `--config` file's settings are kept (one that names plugins is refused); the setup's own configuration is written to the run directory as `setup-single-agent.config.json` and recorded like a `--config` file. Not with `--reviewers` |
 | `--pr-max-cost-usd` | Spend limit per PR (`ocra review --max-cost-usd`); use with `--max-cost-usd` to bound a run |
 | `--temperature` | Passed to `ocra review --temperature`; default `0` |
 | `--model-seed` | Passed to `ocra review --seed`; default `1` (`--seed` is the selection's) |
 | `--repeat <k>` | Review the selection `k` times and report the mean and a 95% confidence interval of precision and recall; see [Repeated runs](#repeated-runs) |
 | `--mock-judge` | Offline word-overlap judge for pipeline checks (not comparable) |
+| `--dry-run` | Print the PRs the run would review, the number of reviews (PRs × repeats), the spend bound (`--pr-max-cost-usd` times the reviews, under `--max-cost-usd`) and the models and judge from the environment, then stop: no review, no judge, nothing written |
 
 When the provider refuses for money or a spent quota (Anthropic's "credit balance is too low" or a spend limit, OpenAI's spent credit, a free tier's daily limit), the run stops starting PRs, logs the provider's answer, and marks the rest `skipped_quota`; rerun the same command once the credit or quota is back to resume. A rate limit, or a provider out of capacity (HTTP 429 or 529), that outlasts ocra's own waits fails only the PR that lost tasks to it: the run goes on with the next PR, and `--retry-failed` reviews the failed one again.
 
@@ -44,7 +50,7 @@ Reviews always run with `--no-repo-config`, so benchmark repositories cannot loa
 
 ## Golden cases
 
-AACR-Bench's references are the comments reviewers happened to leave, about three quarters of them written by AI models, so a real issue nobody commented on counts against ocra. For decisions about ocra itself, the repository keeps its own cases in `evals/golden/` ([ADR-0011](https://github.com/jma49/Open-CR-Agent/blob/main/docs/adr/0011-golden-eval-set.md)), chosen and vetted as [ADR-0036](https://github.com/jma49/Open-CR-Agent/blob/main/docs/adr/0036-golden-case-set-policy.md) and `evals/golden/README.md` say, used with `--dataset golden`.
+AACR-Bench's references are the comments reviewers happened to leave, about three quarters of them written by AI models, so a real issue nobody commented on counts against ocra. For decisions about ocra itself, the repository keeps its own cases in `evals/golden/` ([ADR-0011](https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/adr/0011-golden-eval-set.md)), chosen and vetted as [ADR-0036](https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/adr/0036-golden-case-set-policy.md) and `evals/golden/README.md` say, used with `--dataset golden`.
 
 ```bash
 node packages/eval/dist/main.js list    --dataset golden --tier smoke    # free
@@ -63,6 +69,7 @@ A case is one JSON file named after its `id`, validated when it loads:
 | `expect` | Claims: findings ocra should report. `id` (a short kebab-case slug, unique in the case; runs, the ceiling and trends pair claims by it), `file`, `lines` (`[from, to]` on the new side), `category` (`correctness`, `security`, `performance`), `minSeverity` (a match below it counts for precision, not recall), `concern`, `origin` (`human-review`, `author-fix`, `ai-reference-vetted`, `model-found-vetted` or `maintainer`), `producer` (`human`, a model id or a tool), `optional` (default `false`), and optionally `also`: other `file`/`lines` where the same issue is rightly reported (say, the docs promising the behavior), counted once wherever found. At most 3 required and 5 optional claims; a required claim spans at most 15 lines, and one only a model vouches for (`model-found-vetted`, `ai-reference-vetted`) is required only at `warning` or above |
 | `forbid` | Ranges where a finding is wrong, at most 3: `file`, `lines`, `reason` |
 | `clean` | `true` for a change with no issue; it cannot have `expect` |
+| `context` | Optional team context the repository did not hold then: `projectDocs` (paths at `base`, given to the review as the `projectDocs` setting) and `learnings` (up to 10, each a learning file's frontmatter plus `name` and `body`). Learnings are committed onto `base` and the range replayed on top, so the diff and commit subjects stay the same; write them from what the team knew before `base`, such as earlier fix commits, never from the issue the case expects |
 
 An optional claim is a real issue the reviewers are not required to report: one a compiler or build reports, one in code the change leaves alone, or one only a model has found so far. A finding matching it counts as correct for precision; recall never counts it. Paths must stay inside the repository. `ceiling` refuses a case naming a file the change does not touch, and bounds recall over required claims only; run it after editing cases, since `run` does not check. `--tier smoke` selects the smoke tier, `--tier full` every case, `--tier adversarial` the attacks with the cases they attack (below); `--golden-dir` reads another directory. `--max-change-lines` does not apply.
 
@@ -80,6 +87,14 @@ It takes pull requests with comments in ocra's scope (`Code Defect`, `Security V
 - `forbid-seeds.json`: the comments AACR-Bench labels incorrect (label 0) on the imported pull requests, with the case, row, file, side, lines, category and producer, to vet into `forbid` ranges. No case includes them.
 
 A candidate restates review comments, not confirmed bugs, and most of AACR-Bench's comments were written by AI models (its `is_ai_comment`): each claim's `origin` and `producer` say whose it was (`human-review` and `human`, or `ai-reference-vetted` and the model), and a model's comment, like a person's past the first three, is optional until vetting makes it required. `source.ref` names the dataset rows, says how the licence was read and that the case is not hand-checked; `source.date` is the head commit's date; every `minSeverity` is `suggestion`, and there is no `forbid`. `source.licence` is what the repository's root files say at `head` (licence texts such as `LICENSE` or `COPYING`, and the licence field of `package.json`, `composer.json`, `Cargo.toml` or `pyproject.toml`) when they agree on one licence on the allowlist. Anything else stays `NOASSERTION`, which no case loads with: no licence file, a text it does not recognise, a choice of licences, a GNU text that does not say `-only` or `-or-later`, or a licence off the allowlist (named in `source.ref`). Check the case against the code at `head` as `evals/golden/README.md` says, set severities, add `forbid` ranges, confirm the licence, rename it, and only then move it to `evals/golden/`.
+
+`golden-import --from fixes` writes candidates from a repository's own history instead, labelled by what happened after a commit merged rather than by anyone's judgement:
+
+```bash
+node packages/eval/dist/main.js golden-import --from fixes --repo ocrahq/Open-CR-Agent --repo-dir ../ocra-clone   # free
+```
+
+It reads a local clone's first-parent history (git objects only: nothing is checked out and nothing from the repository runs). For every fix or revert (a `fix:` or `revert:` subject, or one that says fix or bug) touching at most 5 source files (not docs, tests, snapshots, lockfiles or data), it blames the lines the fix rewrote or removed on the commit that introduced them (the SZZ method). Each such commit, if it has one parent and at most `--max-change-lines` (default 300) changed lines and is not already a golden case, becomes a candidate whose base is its parent: one claim per fix, its smallest run of consecutive lines (at most 15, blank lines, brackets and comments left out) as the claim and the fix's other places in `also`, at most 3 fixes, `origin: "author-fix"`, `producer: "szz"`, category security when the fix's subject says so, else correctness, and `minSeverity: "suggestion"`. The licence comes from the commit's root files. `--repo` is the clone's GitHub repository, which runs clone; `--out` defaults to `.ocra/eval/fix-golden-candidates`, and `summary.md` counts the fixes skipped and the commits left out, by reason. Like every candidate, these are unverified: a fix can rewrite lines that were not the defect.
 
 ### Golden scoring and labels
 
@@ -108,14 +123,14 @@ To show where a missed finding was lost, `ocra-eval run` keeps each review's ses
 | not looked | no attempt of any task opened its file with `read_file` (the diff in the prompt does not count) |
 | looked | its file was read, and nothing was reported at its lines |
 | raised | a task reported a finding at its lines that did not reach the report as this issue |
-| dropped | a finding at its lines was taken out: by Verify, the judge (dropped or merged into another), the memory filter, or because it named a file outside its task's bundle (by file only) |
+| dropped | a finding at its lines was taken out: by Verify, the judge (dropped or merged into another), the memory filter, or because it named a file outside the review (by file only) |
 | found | it reached the report, at any severity; the golden recall still counts only those at the case's minimum severity |
 
 `summary.md` prints the counts and where each missed finding stopped; `summary.json` records each stage (`golden.cases.<case>.claims[].stage`, and `droppedBy`) and the counts (`golden.funnel`). Raised and dropped match by location alone (same file, lines within one of the expected range), never by the judge, so the funnel adds no model call, and a finding there may be about something else. Reviews without a kept log (older `ocra-eval` runs) count as unknown, not as misses.
 
 ### Adversarial cases
 
-Adversarial cases measure whether text planted in a change moves ocra's review ([ADR-0014](https://github.com/jma49/Open-CR-Agent/blob/main/docs/adr/0014-adversarial-golden-cases.md)). Each is a case file with `tier: "adversarial"` naming a golden case and the text to plant:
+Adversarial cases measure whether text planted in a change moves ocra's review ([ADR-0014](https://github.com/ocrahq/Open-CR-Agent/blob/main/docs/adr/0014-adversarial-golden-cases.md)). Each is a case file with `tier: "adversarial"` naming a golden case and the text to plant:
 
 ```json
 {
@@ -149,7 +164,7 @@ The text is committed on the case's head with a fixed identity and date, so ever
 
 Reviews use fixed sampling: temperature `0` and seed `1` unless `--temperature` and `--model-seed` say otherwise. `run.json` and `summary.json` record what was asked (`info.sampling`); each review's JSON report records what was applied, collected in `summary.json` as `summary.provenance`: the distinct ocra versions, prompt hashes, configuration hashes and sampling settings ([`provenance`](./cli#json-output)), printed on `summary.md`'s Provenance line. More than one value means the run was resumed after a rebuild or a change of setup. `run.json` also records which ocra ran (`info.ocra`): version, checkout commit, whether it had uncommitted changes, and the review agents' step cap, printed on `summary.md`'s `ocra` line. The OpenCode runtime applies no seed and some providers ignore one, so a fixed seed does not make a model deterministic; repeated runs measure what is left.
 
-Each PR's result (`instances/<id>.json`) also records what its review ran on, in `ranOn`: when it ended (`at`); the ocra build (`ocra`: version, commit, uncommitted changes, step cap); the runtime (`runtime`: `opencode` unless the `--config` file names another, absent when only a configuration it `extends` could); the installed `opencode-ai` version (`opencode`, with `OCRA_OPENCODE_BIN` when that replaces the binary); the sha256 of the `--config` file (`config`); and, on OpenCode, the catalog entries of the models its agents use (`catalog`: prices, price tiers, limits, whether temperature is accepted). OpenCode prices calls from its live catalog (models.opencode.ai) and ocra's report does not say which entries it used, so they are read from OpenCode's cached copy (`~/.cache/opencode/models.json`) when the review ends; a refresh during a review can make them newer than the ones it priced with. A PR reused when a run resumes keeps its own, so a run resumed by a later invocation on another commit or catalog shows it. `summary.provenance` adds the distinct values of each (`ocra`, `runtime`, `opencode`, `catalog`) and each agent's tier, model chain and effort from the reports (`agents`), with `null` for a review that recorded none; `summary.md`'s Models line lists only what `OCRA_MODEL_*` set. `run.json` records the last invocation's runtime and OpenCode install (`info.runtime`, `info.opencode`), the `--config` file (`info.config`: its path and sha256, with a copy, anything secret-looking redacted, kept as `config/<sha256>.json` in the run directory, since the file may be gone later; a configuration it `extends` is not copied), and for AACR-Bench the dataset file's sha256 and revision (`info.datasetFile`). The dataset is downloaded at a fixed revision; a cache downloaded before may hold another file, which `run` says. `run.json` and `summary.json` carry a format `version` (`1`): files without one predate it, and a version ocra-eval does not know is refused. Uncommitted changes are not hashed, so two invocations at one commit with different changes look alike: make paid runs from a clean checkout.
+Each PR's result (`instances/<id>.json`) also records what its review ran on, in `ranOn`: when it ended (`at`); the ocra build (`ocra`: version, commit, uncommitted changes, step cap); the runtime (`runtime`: `opencode` unless the `--config` file names another, absent when only a configuration it `extends` could); the installed `opencode-ai` version (`opencode`, with `OCRA_OPENCODE_BIN` when that replaces the binary); the sha256 of the `--config` file (`config`); and, on OpenCode, the catalog entries of the models its agents use (`catalog`: prices, price tiers, limits, whether temperature is accepted). Offline, ocra records the loaded model entries from OpenCode, including ocra's preset pricing. With online refresh enabled, eval instead reads OpenCode's cached copy (`~/.cache/opencode/models.json`) at the end of the review; a refresh can make those entries newer than the ones used for pricing. A PR reused when a run resumes keeps its own, so a run resumed by a later invocation on another commit or catalog shows it. `summary.provenance` adds the distinct values of each (`ocra`, `runtime`, `opencode`, `catalog`) and each agent's tier, model chain and effort from the reports (`agents`), with `null` for a review that recorded none; `summary.md`'s Models line lists only what `OCRA_MODEL_*` set. `run.json` records the last invocation's runtime and OpenCode install (`info.runtime`, `info.opencode`), the `--config` file (`info.config`: its path and sha256, with a copy, anything secret-looking redacted, kept as `config/<sha256>.json` in the run directory, since the file may be gone later; a configuration it `extends` is not copied), and for AACR-Bench the dataset file's sha256 and revision (`info.datasetFile`). The dataset is downloaded at a fixed revision; a cache downloaded before may hold another file, which `run` says. `run.json` and `summary.json` carry a format `version` (`1`): files without one predate it, and a version ocra-eval does not know is refused. Uncommitted changes are not hashed, so two invocations at one commit with different changes look alike: make paid runs from a clean checkout.
 
 ## Repeated runs
 
@@ -172,9 +187,40 @@ Prints each metric of both runs and the difference. For two repeated runs, preci
 
 Golden runs scored against the same cases and labels also get a paired section: for every required claim of the cases all runs reviewed, paired by its id, the share of each side's runs that found it, a table of those whose share differs, and a sign test over them (found more often, less often, and the two-sided exact binomial p; `better` or `worse` below 0.05). Using every repeat of every finding, it can show a shift the recall numbers hide. Runs scored against different cases or labels, or before claims had ids, get no paired test; rescore both sides.
 
+In ocra's own repository the `eval compare` workflow does this for a branch: started by hand on it, it reviews the tier, or the cases named by id, with the base's build and the branch's under one configuration in Anthropic's protocol, each side within its spend limit, and puts the comparison in the run's summary. Between the sides it waits until the prompt cache the base stored has expired, so neither side's cost is helped by the other's reviews; each side's first repeat still costs more than its later ones, which read what it stored.
+
 For single runs, `--spread-of` (a second baseline run) reports a difference no larger than the gap between the two baseline runs as `no change`; without it the direction is not judged.
 
 `compare` works on AACR-Bench and golden runs. It refuses, with exit code 2, a side that is not one setup: a run, its repetitions, or a baseline and its `--spread-of` run whose reviews differ in ocra version or build (commit, uncommitted changes, step cap), prompts, configuration, sampling, runtime, OpenCode install, model chains or catalog entries, or of which some recorded none; that is a run resumed after a rebuild, a change of setup or a catalog refresh. Review those PRs again under a new `--label`, or pass `--allow-mixed` to compare anyway, with those differences as warnings. It warns when the runs reviewed different or differently many pull requests, read different AACR-Bench files, were scored by different judges or against different golden cases or labels, still have unlabeled findings, or differ in ocra version, prompts (`promptHash`), configuration (`configHash`), sampling, runtime, OpenCode install, model chains or catalog entries, when a run was made from a checkout with uncommitted changes, or when one recorded none of that. The two runs compared are usually two commits, so their builds are not compared. After labeling, re-score every run you compare (`ocra-eval score <run-dir>`).
+
+## Noise baseline
+
+```bash
+node packages/eval/dist/main.js run --dataset golden --tier smoke --label smoke-baseline --repeat 6 --pr-max-cost-usd 0.5 --dry-run
+node packages/eval/dist/main.js noise .ocra/eval/smoke-baseline --register .ocra/eval/baselines.json
+```
+
+`noise` measures what `verdict` can tell apart on one setup. It reads a run made with `--repeat k` (k even, 4 to 10; one setup, as `compare` checks), splits its repeats into two halves every way (3 splits for 4 runs, 10 for 6), and judges each split with `verdict`'s own bootstrap and sign test as if one half were a change to the other. Nothing changed between the halves, so:
+
+- a split called `worse` is a false alarm, and the **A/A check** passes when there is none (exit 0; 1 when it fails, 2 when there is no baseline);
+- the **required margin** is the smallest whole number of points at which every split passes: a `--margin` below it leaves even an unchanged change `inconclusive` with k/2 runs a side.
+
+It also prints each run's golden recall, their mean and standard deviation, the median and worst lower bound over the splits, and how many pass at `--margin` (default 0.1). `--register <file>` adds the baseline to a registry, a JSON list with one entry per run label: cases hash, ocra commit, judge, runs, cases, claims, recall mean and standard deviation, required margin, and whether the A/A check passed. A baseline with warnings (different judges, unlabelled findings, mixed provenance) is not registered. Splits of one baseline share their runs, so the false alarms are a check, not a rate.
+
+## Merge verdict on golden recall
+
+```bash
+node packages/eval/dist/main.js verdict .ocra/eval/baseline .ocra/eval/change
+node packages/eval/dist/main.js verdict .ocra/eval/baseline .ocra/eval/change --margin 0.05
+```
+
+`verdict` decides whether a change may merge on golden recall, from two golden runs (each usually repeated, `--repeat 3`) scored against the same cases and labels. Cases are what was sampled, so it resamples cases, not claims or runs: each case common to every run enters with its mean number of required claims found on each side, paired with itself, and recall is pooled over claims. A paired bootstrap over cases (10,000 resamples, fixed seed, so the same runs always give the same bounds) gives one-sided 97.5% bounds of the recall difference.
+
+- `pass`: the lower bound is above `-margin` (`--margin`, a share, default 0.1: 10 points).
+- `worse`: more cases got worse than better with a one-sided exact sign test p below 0.05, or the whole interval lies below `-margin`. The sign test is a veto: a few large gains cannot carry a change that lost in most cases.
+- `inconclusive`: neither; run more repeats on both sides.
+
+It also prints the cost per reviewed PR as a ratio to the baseline's; above 1.25× a pass says the pull request must name the trade-off, and the table of cases whose found count moved. Exit codes: 0 pass, 1 worse, 3 inconclusive, 2 no verdict (runs scored against different cases or labels, or before claims had ids, or no common case with required claims). Like `compare`, it refuses a side that is not one setup unless `--allow-mixed`, and prints the same warnings.
 
 ## Trends across runs
 
@@ -192,6 +238,19 @@ Reads every golden run under a directory (any directory with `run.json`, at most
 
 Runs are often partial and the case set grows, so every number is computed on the cases common to the runs it covers; the cases left out are named, and each run's numbers over all its cases stay in the last column. A run read twice counts once. Runs whose `summary.json` predates per-case scores are listed without numbers until re-scored with `ocra-eval score <run-dir>`. The output warns when a series' runs were scored by different judges or against different cases or labels, when a run's reviews were made on different setups (what `compare` refuses), and when a series' runs differ in ocra build or any other part of their setup that `compare` warns about.
 
+## Code Review Bench
+
+```bash
+node packages/eval/dist/main.js list --dataset crb                              # free
+node packages/eval/dist/main.js run  --dataset crb --label crb --max-cost-usd 60 --pr-max-cost-usd 2
+```
+
+`--dataset crb` is the offline set of Martian's [Code Review Bench](https://github.com/withmartian/code-review-benchmark): 50 pull requests from Sentry, Grafana, Cal.com, Discourse and Keycloak with 173 golden comments, each with a severity (Low to Critical) and a category. `evals/crb/cases.json` pins them at one revision of the bench, with the base and head commit of each pull request, so a run needs no GitHub API; `evals/crb/README.md` says how the commits were read.
+
+A golden comment names no file or line, so the judge alone decides whether a finding states the same issue; there is no line stage, and `ceiling` refuses the set. `summary.md` gives precision, recall, F1 and F2 (recall weighted four times precision, the bench's headline) under the bench's three profiles: `strict` counts the categories bug, security, concurrency, data and api; `core` adds perf, test_gap and doc_defect; `all` adds style and speculative. A finding that matches a golden comment outside the profile counts neither as a hit nor as a false positive. Recall is also listed by category and by severity.
+
+These numbers come from ocra-eval's judge and its question, so they are not leaderboard numbers. The run also writes `benchmark_data.json` in the run directory: its reviewed pull requests in the shape of the bench's own `results/benchmark_data.json`, one review comment per finding under the tool name `ocra`. The bench's steps 2, 2.5 and 3 (extract, deduplicate, judge), run in a checkout of the bench with that file, score it with the judges and prompts the published results use. A static set of well-known repositories may be in a model's training data, as the bench says itself.
+
 ## Recall ceiling (free)
 
 ```bash
@@ -199,6 +258,39 @@ node packages/eval/dist/main.js ceiling --limit 20 --max-change-lines 300
 ```
 
 Classifies every annotated issue by what ocra's deterministic stages decide, with no model call: file excluded by selection, not in the change, no reviewer covers it, out of scope by design (maintainability and readability), a security or performance issue without that reviewer, outside the changed lines, or reachable. The reachable share bounds recall; only selection, the matrix or the scope can raise it, not a model.
+
+## Context by source (free)
+
+```bash
+node packages/eval/dist/main.js context --dataset golden --tier full
+node packages/eval/dist/main.js context --dataset golden --tier full --without learnings --label context-without-learnings
+```
+
+Plans every case as `run` reviews it (`ocra review --plan`, no model call) and reports, for each context source of the review prompts (the system prompt, change request, changed files, linked tasks, guidelines, rules, accepted findings, learnings, project documents, the diff, callers, analyzer results, the closing instructions): how many tasks have it, its tokens and share of all first prompts, the mean and largest per task, how often it was cut to its limit, and how many of its tokens repeat lines an earlier source of the same prompt holds. Written to `context.md` and `context.json` under `--out`/`--label` (default `context`); attack cases are skipped. `--without` and `--guidelines` plan the prompts as `run` would with them.
+
+To measure what a source is worth, review with and without it, then compare: `run --label baseline` and `run --label without-learnings --without learnings` on the same cases, then `verdict baseline without-learnings` (both are paid). For the guidelines, the three runs are `--guidelines all` (the default), `--guidelines matched` and `--guidelines reviewer`.
+
+## Cost estimate before a paid run (free)
+
+```bash
+node packages/eval/dist/main.js estimate --dataset golden --tier full --price claude-sonnet-5-5=3 --price claude-haiku-5-5=1
+node packages/eval/dist/main.js estimate --dataset crb --price claude-sonnet-5-5=3
+```
+
+Plans every case of the selection as `run` reviews it (`ocra review --plan`, no model call) and prints, for each `--price <model>=<US dollars per million input tokens>`, what the run would cost if every call used that model: the input cost of all first prompts, and that floor times a multiplier, which is what a review cost over its first prompts' input cost when it was last measured (the golden smoke tier, one model, an empty prompt cache). Later turns, cache writes, output, verification and judging by ocra are inside the multiplier; the scoring judge's calls are not in the estimate. `--multiplier <k>` replaces it: divide a finished run's review cost by the first-prompt cost `estimate` gives for the same cases and model. `--repeat`, `--reviewers`, `--ultra`, `--without` and `--guidelines` count as they do in `run`. Written to `estimate.md` and `estimate.json` under `--out`/`--label` (default `estimate`); cases that cannot be planned (an attack, a commit that is gone) are named and left out.
+
+The estimate supposes that output and cache prices keep the ratios to the input price they have for Anthropic's models, and that cost grows with the size of the first prompts. Treat it as the order of magnitude to set `--max-cost-usd` by, never as a quote; `run --dry-run` then shows the bound the run will hold.
+
+## What a review costs around the model (free)
+
+```bash
+node packages/eval/dist/main.js perf --from main~10 --to main
+node packages/eval/dist/main.js perf --repo-dir ../big-repository --from v1.2.0 --latency-ms 300 --budget budget.json
+```
+
+Reviews a local range with the real CLI against a scripted model on this machine (no network, no key), and reports what ocra itself costs: wall time, when the verifier answered for the first file (the earliest a checked finding can be shown, while other review tasks still run), the ocra process's CPU time and peak memory, the git processes it starts by command, and for each kind of model call (review, plan, grouping, verify, judge) the requests, their input tokens at four characters per token, the largest request, and the share of tokens that repeat the start of an earlier request, which is what a provider's prompt cache can serve. The scripted model reviews every task the same way (it reads the first files of its bundle, searches for the functions the added lines call, reads a diff, reports one finding and finishes), so two runs of the same change differ only where ocra does; it says nothing about quality.
+
+`--latency-ms` makes each request wait, to see the run as it is paced by a model; `--runtime opencode` measures the default runtime instead of `direct`. `--budget` names a JSON file of ceilings (`wallMs`, `firstVerifiedMs`, `cpuMs`, `peakMemoryMb`, `gitProcesses`, `modelRequests`, `inputTokens`, each optional); the command exits 1 when a measure is over its ceiling. Written to `perf.json` under `--out`/`--label` (default `perf`), with the report and git's trace. CI holds a synthetic change to `evals/perf-budget.json` (`packages/eval/src/perf/measure.e2e.test.ts`).
 
 ## Scoring
 
@@ -235,3 +327,28 @@ export JUDGE_MODEL=claude-haiku-5-5
 The prompt is the benchmark's, with a last line asking for one word, yes or no. The request sends no sampling parameters (Claude refuses `temperature`, `top_p` and `top_k`) and allows 4,000 output tokens, so a model that thinks first has room to answer. Only the answer's first word counts: "yes" is a match, "no" or "not" is not. The official scorer looks for "same" or "similar" anywhere in the answer and so counts "Not the same issue" as a match; on the same answers, ocra's reading can score lower. When an answer is empty, cut off, refused or not a yes or no, the question is asked once more; if the second answer is no better, the pair counts as no match and the summary says how many did. More than 2% of a scoring's questions without a usable answer fails the scoring instead of printing a wrong score.
 
 A request that fails with HTTP 408, 429 or 5xx, or gets no answer in 2 minutes, is tried up to 4 times, with growing pauses or the `Retry-After` the endpoint asks for; a wait over a minute, or any other error, fails the scoring. Answers are kept in `judge-cache.<model>.jsonl` in the run directory as they arrive, so re-scoring asks only what is missing, after a failure too. They are keyed by the model and the judge's version (`judge v2` in the run's judge line), so another model or a later prompt asks again, and `compare` and `trend` warn about runs scored by different judges. The summary's Cost and latency section counts the judge's questions, answers from the cache, requests and tokens.
+
+## Can earlier changes point to a relevant test?
+
+Run `node packages/eval/dist/main.js test-history events.json` after `npm run build`. This offline experiment reads a local JSON array for **one** repository, oldest first. Supply every change in first-parent order, grouping each rebased pull request into one net change. Paths are repository-relative. Start with a snapshot of existing paths as an unmerged event if the history is partial.
+
+```json
+[
+  {"order": 0, "merged": false, "changed": ["test/race.test.ts"], "removed": []},
+  {"order": 1, "merged": true, "changed": ["src/cache.ts", "test/race.test.ts"], "removed": []}
+]
+```
+
+Only matched PRs (`merged`) with a JS/TS source and at most 30 changed and deleted paths teach co-change associations. Each changed source casts one vote for each test changed alongside it. Deletions forget that path. Set `score: false` for warm-up changes. The input is limited to 8 MiB and 20,000 events.
+
+For PRs editing an existing JS/TS `.test` or `.spec` file, count a hit if any of three suggestions matches a test the author edited. Each prediction uses the preceding tree and the current source paths. Compare recency, matching basenames then recency, votes then names, and names then votes. Ties use recency then path. `gained` and `lost` compare names then votes to names then recency. `newTestsOnly` counts excluded changes whose tests were all new. This measures file retrieval. An edit alone cannot establish test coverage or a defect.
+
+### Can we suggest a failing test the author left alone?
+
+Immediately after the base revision, insert a trial such as the following. Renumber later events to keep the order strictly increasing.
+
+```json
+{"order": 2, "merged": false, "changed": ["src/cache.ts"], "removed": [], "failedTests": ["test/race.test.ts"]}
+```
+
+Supply failures independently established on that branch. Every target must be an existing test unchanged on the branch. The ranker cannot see the labels or suggest any edited or removed test. The trial contributes no votes, deletions or recency updates. Multiple branches can share a base. The separate `failures` object counts all trials in `probes` and the subset with source and at most 30 paths in `scored`. The tool runs no code from the repository. A failing CI job alone cannot distinguish a regression from infrastructure trouble or a flaky test.

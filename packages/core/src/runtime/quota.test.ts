@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent } from "../contracts.js";
+import { callFailure } from "../errors.js";
 import type { AttemptOutcome } from "./attempt.js";
-import { completeWithFailback, withFailback } from "./failback.js";
+import { completeWithFailback, type RateLimits, withFailback } from "./failback.js";
 import { ModelHealth } from "./models.js";
 import { MAX_QUOTA_WAIT_MS, parseQuotaError, QUOTA_RETRIES, sleep } from "./quota.js";
 
@@ -134,6 +135,7 @@ describe("withFailback on rate limits", () => {
     chain: string[],
     health: ModelHealth,
     onEvent: (event: AgentEvent) => void = () => {},
+    inAttempt?: (limits: RateLimits) => Promise<AttemptOutcome | undefined>,
   ) {
     const attempted: string[] = [];
     const events: AgentEvent[] = [];
@@ -143,9 +145,9 @@ describe("withFailback on rate limits", () => {
       chain,
       health,
       signal: new AbortController().signal,
-      attempt: async (model) => {
+      attempt: async (model, _onUsage, limits) => {
         attempted.push(model);
-        return outcomes[model]?.shift() ?? ok;
+        return (await inAttempt?.(limits)) ?? outcomes[model]?.shift() ?? ok;
       },
     })) {
       events.push(event);
@@ -153,6 +155,34 @@ describe("withFailback on rate limits", () => {
     }
     return { attempted, events };
   }
+
+  it("lets an attempt wait a rate limit out, and says so while it runs", async () => {
+    const health = new ModelHealth();
+    const waited: boolean[] = [];
+    const result = await run({}, ["a"], health, undefined, async (limits) => {
+      waited.push(await limits.waitOut({ retryAfterMs: 20, daily: false }));
+      return undefined;
+    });
+    expect(waited).toEqual([true]);
+    expect(result.attempted).toEqual(["a"]);
+    const messages = result.events.flatMap((e) => (e.type === "progress" ? [e.message] : []));
+    expect(messages.slice(0, 2)).toEqual(["reviewing with a", "a is rate limited; waiting 1s"]);
+    expect(health.pausedFor("a")).toBe(0);
+  });
+
+  it("tells an attempt not to wait once the model is out of quota", async () => {
+    const health = new ModelHealth();
+    const waited: boolean[] = [];
+    const quota = { daily: true };
+    const result = await run({}, ["a", "b"], health, undefined, async (limits) => {
+      if (waited.length > 0) return undefined;
+      waited.push(await limits.waitOut(quota));
+      return { ...ok, error: { message: "daily limit", retryable: true, quota } };
+    });
+    expect(waited).toEqual([false]);
+    expect(result.attempted).toEqual(["a", "b"]);
+    expect(health.isOutOfQuota("a")).toBe(true);
+  });
 
   it("waits and retries the same model", async () => {
     const health = new ModelHealth();
@@ -173,17 +203,34 @@ describe("withFailback on rate limits", () => {
     const daily = limited("Quota exceeded for metric: requests per day");
     const first = await run({ a: [daily] }, ["a"], health);
     expect(first.attempted).toEqual(["a"]);
-    expect(first.events.at(-1)).toMatchObject({ type: "error" });
+    expect(first.events.at(-1)).toMatchObject({ type: "error", quota: "daily_limit" });
 
     const second = await run({}, ["a"], health);
     expect(second.attempted).toEqual([]);
     expect(second.events.at(-1)).toMatchObject({
       type: "error",
       error: "every standard model is out of quota for this run",
+      quota: "daily_limit",
     });
 
     const fallback = await run({}, ["a", "b"], health);
     expect(fallback.attempted).toEqual(["b"]);
+  });
+
+  it("names a quota stop only when the whole chain is out of quota", async () => {
+    const health = new ModelHealth();
+    const broken: AttemptOutcome = { ...ok, error: { message: "boom", retryable: true } };
+    const mixed = await run(
+      { a: [limited("Quota exceeded for metric: requests per day")], b: [broken] },
+      ["a", "b"],
+      health,
+    );
+    expect(mixed.events.at(-1)).toMatchObject({ type: "error" });
+    expect(mixed.events.at(-1)).not.toHaveProperty("quota");
+
+    health.recordQuota("b", { daily: false, retryAfterMs: MAX_QUOTA_WAIT_MS + 1 });
+    expect(health.quotaStop(["b"])).toBe("rate_limit");
+    expect(health.quotaStop(["a", "b"])).toBe("daily_limit");
   });
 
   // Another task's request runs into the daily limit while this one waits.
@@ -250,6 +297,22 @@ describe("withFailback on rate limits", () => {
     health.recordQuota("a", { daily: true });
     expect((await answer).text).toBe("b");
     expect(attempted).toEqual(["b"]);
+  });
+
+  it("says whether a call failed on a refusal, on quota, or on an endpoint that gave no answer", async () => {
+    const failed = (error: NonNullable<AttemptOutcome["error"]>) =>
+      completeWithFailback({
+        tier: "light",
+        chain: ["a"],
+        health: new ModelHealth(),
+        signal: new AbortController().signal,
+        attempt: async () => ({ ...ok, error }),
+      }).catch(callFailure);
+    expect(await failed({ message: "HTTP 401", retryable: false })).toBe("refused");
+    expect(await failed({ message: "HTTP 503", retryable: true })).toBe("unavailable");
+    expect(await failed({ message: "HTTP 429", retryable: true, quota: { daily: true } })).toBe(
+      "quota",
+    );
   });
 });
 

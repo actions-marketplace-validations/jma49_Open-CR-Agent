@@ -1,11 +1,14 @@
 import { chainOf, reviewerCall } from "../agent/settings.js";
-import { defaultBundlePolicy } from "../bundle/bundle.js";
 import type { Effort } from "../contracts.js";
 import type { ChangeRequest, RiskTier } from "../domain.js";
 import { planTasks, type SkippedCell } from "../matrix/matrix.js";
+import { reviewPromptParts } from "../review/prompt.js";
 import { correctnessReviewer } from "../review/reviewers/correctness.js";
+import { securityReviewed } from "../sarif/evidence.js";
 import type { FileDecision } from "../select/select.js";
-import { type ReviewOptions, runSettings } from "./options.js";
+import { estimateTokens } from "../tokens.js";
+import { contextFootprint, type SourceFootprint } from "./context-footprint.js";
+import { guidelinesShown, type ReviewOptions, runSettings } from "./options.js";
 import { type PlanOptions, planReview, type ReviewPlan } from "./plan.js";
 import { taskPrompt } from "./task-prompt.js";
 
@@ -16,6 +19,8 @@ export interface PreviewTask {
   files: string[];
   // The first request's prompt, estimated at four characters per token.
   promptTokens: number;
+  // That prompt by source, in prompt order (ADR-0057).
+  context: SourceFootprint[];
   // The plan phase's one call before the review (--ultra, or a large bundle),
   // on the reviewer's tier; shared by --ultra's two samples.
   planPromptTokens?: number;
@@ -45,6 +50,8 @@ export interface ReviewPreview {
   // As the run decides it: with a prior review, only what changed since it
   // when the platform can tell, else every file and why.
   scope?: NonNullable<ReviewPlan["scope"]>;
+  oldPaths: string[];
+  lineChanges: { path: string; before: string | null; delta: number }[];
   selected: string[];
   excluded: { path: string; reason: Exclude<FileDecision, { selected: true }>["reason"] }[];
   bundles: { label: string; files: string[] }[];
@@ -75,8 +82,9 @@ export type PreviewOptions = Omit<PlanOptions, "runtime" | "full"> &
 // files, which tasks, and how large each first prompt is.
 export async function previewReview(options: PreviewOptions): Promise<ReviewPreview> {
   const settings = runSettings(options);
+  const policy = options.bundling ?? settings.bundling;
   const plan = await planReview(
-    { ...options, full: settings.full },
+    { ...options, bundling: policy, full: settings.full },
     () => {},
     new AbortController().signal,
   );
@@ -84,19 +92,27 @@ export async function previewReview(options: PreviewOptions): Promise<ReviewPrev
   const planned = planTasks(plan.bundles, reviewers, plan.tier, options.reviewerOverrides, {
     ultra: settings.ultra,
     ...(settings.maxTasks !== undefined ? { maxTasks: settings.maxTasks } : {}),
-    hasGuidelines: Boolean(plan.guidelines?.trim()),
+    hasGuidelines: guidelinesShown(plan.guidelines, settings),
+    bundling: settings.bundling,
   });
   const { cells } = planned;
 
   const plannedBundles = new Set<string>();
+  const securityFiles = securityReviewed(cells);
   const tasks = cells.map((cell): PreviewTask => {
-    const prepared = taskPrompt(cell, plan, settings.ultra);
+    const prepared = taskPrompt(cell, plan, {
+      ultra: settings.ultra,
+      securityFiles,
+      without: settings.without,
+      guidelineScope: settings.guidelineScope,
+    });
     const task: PreviewTask = {
       taskId: cell.taskId,
       reviewer: cell.reviewer.id,
       bundle: cell.bundle.label,
       files: cell.bundle.files.map((f) => f.newPath),
       promptTokens: tokens(prepared.prompt),
+      context: contextFootprint(reviewPromptParts(prepared.input)),
     };
     const call = reviewerCall(cell.reviewer, options);
     if (call.effort !== undefined) task.effort = call.effort;
@@ -118,11 +134,18 @@ export async function previewReview(options: PreviewOptions): Promise<ReviewPrev
     return task;
   });
 
-  const policy = options.bundling ?? defaultBundlePolicy;
   return {
     changeRequest: plan.changeRequest,
     tier: plan.tier,
     ...(plan.scope ? { scope: plan.scope } : {}),
+    lineChanges: plan.selected
+      .filter((d) => d.kind !== "deleted" && !d.isBinary)
+      .map((d) => ({
+        path: d.newPath,
+        before: d.kind === "added" ? null : d.oldPath,
+        delta: d.additions - d.deletions,
+      })),
+    oldPaths: plan.decisions.map((d) => d.diff.oldPath),
     selected: plan.selected.map((d) => d.newPath),
     excluded: plan.decisions.flatMap((d) =>
       d.selected ? [] : [{ path: d.diff.newPath, reason: d.reason }],
@@ -164,5 +187,5 @@ function totalInputCost(tasks: readonly PreviewTask[]): NonNullable<ReviewPrevie
 
 // Four characters per token: an estimate, not a tokenizer.
 function tokens(prompt: { system: string; user: string }): number {
-  return Math.ceil((prompt.system.length + prompt.user.length) / 4);
+  return estimateTokens(prompt.system.length + prompt.user.length);
 }

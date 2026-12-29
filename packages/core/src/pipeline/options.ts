@@ -1,16 +1,34 @@
 import { z } from "zod";
 import type { ReviewerOverrides, RoleSettings, TierEfforts } from "../agent/settings.js";
 import type { AnchorContext } from "../anchor/anchor.js";
-import type { BundlePolicy } from "../bundle/bundle.js";
+import { type BundlePolicy, bundlePolicyFor } from "../bundle/bundle.js";
 import type { FileGrouper } from "../bundle/grouping.js";
-import type { AgentRuntime, ModelChains } from "../contracts.js";
+import type {
+  AgentRuntime,
+  ModelChains,
+  ReferenceIndex,
+  SymbolExtractor,
+  SyntaxChecker,
+} from "../contracts.js";
+import { GUIDELINE_SCOPES, type GuidelineScope } from "../docs/guidelines.js";
+import type { ProjectDoc } from "../docs/project-docs.js";
 import { OcraError } from "../errors.js";
+import type { Learning } from "../knowledge/learning.js";
 import type { MemoryEntry } from "../memory/memory.js";
+import type { MergeCheck } from "../merge-checks/merge-check.js";
+import type { InlinePolicy } from "../report/inline.js";
 import type { ReviewEvent } from "../report/report.js";
+import {
+  isOptionalContext,
+  OPTIONAL_CONTEXT,
+  type OptionalContext,
+} from "../review/context-sources.js";
 import type { ReviewerDefinition } from "../review/reviewer.js";
 import type { SourcedRule } from "../rules/repo-rules.js";
+import type { ChangeAnalyzer } from "../sarif/analyze.js";
 import type { SarifLog } from "../sarif/schema.js";
 import type { SelectionPolicy } from "../select/select.js";
+import type { TaskSource } from "../task/linked-task.js";
 import type { VcsAdapter } from "../vcs.js";
 import type { ProvenanceInput } from "./provenance.js";
 import type { ResumedRun } from "./resume.js";
@@ -37,18 +55,55 @@ export interface ReviewOptions {
   // (ADR-0028), applied with .ocra/memory.json's; a fingerprint both list is
   // reported as the repository's.
   accountMemory?: readonly MemoryEntry[];
+  // The team's learnings, which the caller reads from the same trusted
+  // revision as the rules (ADR-0037); each task is given those that apply.
+  learnings?: readonly Learning[];
+  // Which sections of AGENTS.md each review task is given (ADR-0059):
+  // "all" (the default), "matched" (those that apply to its files) or
+  // "reviewer" (only the reviewers that check the guidelines).
+  guidelineScope?: GuidelineScope;
+  // Give the review tasks the tasks the platform links to the change
+  // (ADR-0052); on unless false.
+  linkedTasks?: boolean;
+  // Trackers the platform does not link (Jira, TAPD), whose tasks the
+  // change request names by key.
+  taskSources?: readonly TaskSource[];
+  // The team's design documents, read from the trusted revision; each task
+  // is given the sections that name its files (ADR-0052).
+  projectDocs?: readonly ProjectDoc[];
+  // The team's pre-merge checks in plain words, each judged against the
+  // change beside the review tasks (ADR-0054).
+  mergeChecks?: readonly MergeCheck[];
   // Which files are reviewed; what is left out is defaultSelectionPolicy's.
   selection?: Partial<SelectionPolicy>;
   limits?: ReviewLimits;
+  // Which findings a platform posts as inline comments; the rest are listed
+  // in its summary, and every finding stays in the report (ADR-0076).
+  inline?: InlinePolicy;
   stages?: ReviewStages;
   mode?: ReviewMode;
   identity?: RunIdentity;
   // An earlier run of this review: its completed tasks whose inputs have not
   // changed are reused, not run and paid for again (ADR-0031).
   resume?: ResumedRun;
+  // Parses files for the impact analysis (review/impact.ts); absent:
+  // definition patterns and whole-word search.
+  symbols?: SymbolExtractor;
+  // Resolves callers precisely where it knows the changed symbol, ahead of
+  // the extractor's name matching.
+  references?: ReferenceIndex;
+  // Checks that a proposed fix leaves its file parsing; without it no fix
+  // is proposed (ADR-0058).
+  syntax?: SyntaxChecker;
   // SARIF logs of external analyzers; their results on the change join the
   // findings (pipeline/imports.ts).
   sarif?: readonly SarifLog[];
+  // SARIF logs whose results on and near the change are shown to the
+  // reviewers as evidence, not reported as findings (ADR-0042).
+  sarifEvidence?: readonly SarifLog[];
+  // Analyzers run on the reviewed files; their results are evidence too
+  // (ADR-0090).
+  analyzers?: readonly ChangeAnalyzer[];
   signal?: AbortSignal;
   onEvent?: (event: ReviewEvent) => void;
 }
@@ -65,14 +120,27 @@ export interface ReviewLimits {
   // At most this many review tasks (DEFAULT_MAX_TASKS); the rest are skipped
   // and their files reported as not reviewed.
   maxTasks?: number;
+  // The smallest context window, in tokens, of the models the run may call:
+  // a task's diff is held to a share of it (ADR-0071). Unset, bundles are
+  // sized for the large windows of current hosted models.
+  contextWindow?: number;
 }
 
-// The checking stages after the review tasks, both on by default.
+// The stages after the review tasks: checking is on by default, the rest off.
 export interface ReviewStages {
   // Fact-check findings before reporting them.
   verify?: boolean;
   // Merge, filter and recalibrate findings across reviewers on the top tier.
   judge?: boolean;
+  // Report findings Verify traced to code from before the change (true by
+  // default). They never count towards the verdict either way.
+  showPreExisting?: boolean;
+  // Write the walkthrough of the change for its reviewers (ADR-0047). Off
+  // unless asked: the CLI asks for it on pull and merge requests.
+  walkthrough?: boolean;
+  // Propose a fix for findings where a local edit of their lines is one,
+  // each checked before it is kept (ADR-0058). Off unless asked.
+  fixes?: boolean;
 }
 
 export interface ReviewMode {
@@ -82,6 +150,9 @@ export interface ReviewMode {
   // Recall over cost: every reviewer at every tier, two samples per cell, and
   // findings the judge would drop kept as low confidence.
   ultra?: boolean;
+  // Context left out of every review prompt, to measure what each source is
+  // worth against a run with it (ADR-0057).
+  without?: readonly OptionalContext[];
 }
 
 // How the run is named and what it records it was made with.
@@ -96,6 +167,14 @@ export interface RunIdentity {
 // Tuning and test hooks, outside the contract: review() does not take them,
 // reviewWithHooks(), which core's tests call, does.
 export interface ReviewHooks {
+  // Select from the admitted queue only. No access to the task prompts.
+  firstPass?: (input: { baseSha: string; headSha: string; paths: string[] }) => Promise<
+    | {
+        source: string;
+        scheduled: (from: number, tasks: number, slots: number) => void;
+      }
+    | undefined
+  >;
   bundling?: BundlePolicy;
   grouper?: FileGrouper;
   // Replaces the runtime's light-model relocation (tests); `false` turns
@@ -106,7 +185,7 @@ export interface ReviewHooks {
 }
 
 export const REVIEW_DEFAULTS = {
-  concurrency: 4,
+  concurrency: 8,
   taskTimeoutMs: 10 * 60_000,
   runTimeoutMs: 25 * 60_000,
 } as const;
@@ -129,6 +208,7 @@ const limitsSchema = z.object({
   runTimeoutMs: timeoutMs.optional(),
   maxCostUsd: atLeast(0, false, "a number of US dollars, 0 or more").optional(),
   maxTasks: z.int().nonnegative().optional(),
+  contextWindow: z.int().positive().optional(),
 });
 
 // What the stages read of ReviewOptions' limits, mode and stages: checked
@@ -142,15 +222,28 @@ export interface RunSettings {
   runTimeoutMs: number;
   maxCostUsd?: number;
   maxTasks?: number;
+  bundling: BundlePolicy;
   ultra: boolean;
   full: boolean;
   verify: boolean;
   judge: boolean;
+  showPreExisting: boolean;
+  walkthrough: boolean;
+  without: ReadonlySet<OptionalContext>;
+  fixes: boolean;
+  guidelineScope: GuidelineScope;
 }
 
 export function runSettings(
-  options: Pick<ReviewOptions, "limits" | "mode" | "stages">,
+  options: Pick<ReviewOptions, "limits" | "mode" | "stages" | "guidelineScope">,
 ): RunSettings {
+  const guidelineScope = options.guidelineScope ?? "all";
+  if (!(GUIDELINE_SCOPES as readonly string[]).includes(guidelineScope)) {
+    throw new OcraError(
+      "CONFIG_INVALID",
+      `ReviewOptions.guidelineScope must be one of ${GUIDELINE_SCOPES.join(", ")}`,
+    );
+  }
   const parsed = limitsSchema.safeParse(options.limits ?? {});
   if (!parsed.success) {
     throw new OcraError(
@@ -165,9 +258,34 @@ export function runSettings(
     runTimeoutMs: Math.min(limits.runTimeoutMs ?? REVIEW_DEFAULTS.runTimeoutMs, MAX_TIMER_MS),
     ...(limits.maxCostUsd === undefined ? {} : { maxCostUsd: limits.maxCostUsd }),
     ...(limits.maxTasks === undefined ? {} : { maxTasks: limits.maxTasks }),
+    bundling: bundlePolicyFor(limits.contextWindow),
     ultra: options.mode?.ultra === true,
     full: options.mode?.full === true,
     verify: options.stages?.verify !== false,
     judge: options.stages?.judge !== false,
+    showPreExisting: options.stages?.showPreExisting !== false,
+    walkthrough: options.stages?.walkthrough === true,
+    without: withoutContext(options.mode?.without ?? []),
+    fixes: options.stages?.fixes === true,
+    guidelineScope,
   };
+}
+
+function withoutContext(names: readonly string[]): ReadonlySet<OptionalContext> {
+  const unknown = names.filter((n) => !isOptionalContext(n));
+  if (unknown.length > 0) {
+    throw new OcraError(
+      "CONFIG_INVALID",
+      `ReviewOptions.mode.without names unknown context: ${unknown.join(", ")} (known: ${OPTIONAL_CONTEXT.join(", ")})`,
+    );
+  }
+  return new Set(names as OptionalContext[]);
+}
+
+// A reviewer that needs the guidelines does not run when they are left out.
+export function guidelinesShown(
+  guidelines: string | undefined,
+  settings: Pick<RunSettings, "without">,
+): boolean {
+  return Boolean(guidelines?.trim()) && !settings.without.has("guidelines");
 }

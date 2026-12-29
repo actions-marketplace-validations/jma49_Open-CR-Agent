@@ -2,26 +2,37 @@ import { roleCall } from "../agent/settings.js";
 import { type Bundle, bundleFiles, defaultBundlePolicy } from "../bundle/bundle.js";
 import { runtimeGrouper } from "../bundle/runtime-grouper.js";
 import type { AgentRuntime, ReviewContext, Usage } from "../contracts.js";
+import { type GuidelineSection, guidelineSections } from "../docs/guidelines.js";
+import { type DocSection, docSections } from "../docs/project-docs.js";
 import type { ChangeRequest, FileDiff, PriorReview, RiskTier } from "../domain.js";
 import { errorMessage } from "../errors.js";
+import type { SelectLearnings } from "../knowledge/select.js";
 import { rank } from "../matrix/matrix.js";
 import { MEMORY_PATH, mergeMemory, parseMemory, type RememberedEntry } from "../memory/memory.js";
 import type { ReviewEvent, ReviewReport } from "../report/report.js";
 import {
+  MARKDOWN_RULES_PATH,
+  parseMarkdownRules,
   parseRepoRules,
   REPO_RULES_PATH,
   type RepoRule,
   type SourcedRule,
 } from "../rules/repo-rules.js";
+import { type IdentifiedRule, identifyRules } from "../rules/rule-ids.js";
+import { runAnalyzers } from "../sarif/analyze.js";
+import { type AnalyzerEvidence, analyzerEvidence } from "../sarif/evidence.js";
 import {
   binaryTextWarning,
   defaultSelectionPolicy,
   type FileDecision,
   selectFiles,
 } from "../select/select.js";
+import type { BoundLinkedTasks } from "../task/linked-task.js";
 import { triage } from "../triage.js";
 import type { VcsAdapter } from "../vcs.js";
 import { reviewContext } from "./context.js";
+import { bundleLearnings } from "./learnings.js";
+import { loadLinkedTasks } from "./linked-tasks.js";
 import type { ReviewHooks, ReviewOptions } from "./options.js";
 import { resumedBundles } from "./resume.js";
 import { newRunId } from "./run-id.js";
@@ -44,8 +55,16 @@ export interface ReviewPlan {
   scope?: ReviewScope;
   context: ReviewContext;
   guidelines: string | undefined;
-  repoRules: SourcedRule[];
+  // The guidelines' sections, which taskPrompt picks from per task.
+  guidelineSections: GuidelineSection[];
+  repoRules: IdentifiedRule[];
   memory: RememberedEntry[];
+  learnings: SelectLearnings;
+  // Absent when none were looked up (ADR-0052).
+  linkedTasks?: BoundLinkedTasks;
+  // The project documents' sections, which taskPrompt picks from per bundle.
+  docSections: DocSection[];
+  evidence: AnalyzerEvidence;
   usage: Usage[];
   warnings: string[];
 }
@@ -57,6 +76,13 @@ export type PlanOptions = Pick<
   | "rules"
   | "readTrusted"
   | "accountMemory"
+  | "learnings"
+  | "linkedTasks"
+  | "taskSources"
+  | "projectDocs"
+  | "symbols"
+  | "sarifEvidence"
+  | "analyzers"
   | "selection"
   | "bundling"
   | "grouper"
@@ -84,6 +110,7 @@ export async function planReview(
   const scope = reviewScope(prior.review, options.full === true);
   const changeRequest = await vcs.getChangeRequest();
   emit({ type: "run_started", runId: options.runId ?? newRunId(), changeRequest });
+  emit({ type: "stage_started", stage: "select" });
 
   const diffs = await vcs.getDiff();
   const decisions = selectFiles(diffs, { ...defaultSelectionPolicy, ...options.selection });
@@ -96,10 +123,14 @@ export async function planReview(
     tier,
   });
 
-  const [guidelines, fileRules, memoryText] = await Promise.all([
+  const [guidelines, fileRules, memoryText, linked] = await Promise.all([
     readTrusted(GUIDELINES_PATH),
     loadRepoRules(readTrusted),
     readTrusted(MEMORY_PATH),
+    loadLinkedTasks(vcs, changeRequest, options.taskSources ?? [], {
+      enabled: options.linkedTasks !== false,
+      signal,
+    }),
   ]);
   const usage: Usage[] = [];
   const grouper =
@@ -119,6 +150,7 @@ export async function planReview(
     ? selected.filter((d) => only.has(d.newPath) || only.has(d.oldPath))
     : selected;
   const unchanged = new Set(selected.filter((d) => !inScope.includes(d)).map((d) => d.newPath));
+  emit({ type: "stage_started", stage: "bundle" });
   const resumed = options.resume && resumedBundles(options.resume, inScope);
   const bundled = resumed
     ? { bundles: resumed, strategy: "resumed", warnings: [] }
@@ -132,6 +164,23 @@ export async function planReview(
   });
 
   const binaryText = binaryTextWarning(decisions);
+  const context = reviewContext(vcs, diffs, options.learnings);
+  const analyzed = await runAnalyzers(
+    options.analyzers ?? [],
+    bundled.bundles.flatMap((b) => b.files),
+    context,
+    signal,
+  );
+  const evidence = analyzerEvidence(
+    [...(options.sarifEvidence ?? []), ...analyzed.logs],
+    bundled.bundles,
+  );
+  const learnings = await bundleLearnings(
+    options.learnings ?? [],
+    bundled.bundles,
+    context,
+    options.symbols,
+  );
   return {
     changeRequest,
     decisions,
@@ -150,26 +199,40 @@ export async function planReview(
       : scope.note
         ? { scope: scope.note }
         : {}),
-    context: reviewContext(vcs, diffs),
+    context,
     guidelines,
-    repoRules: [
+    guidelineSections: guidelines === undefined ? [] : guidelineSections(guidelines),
+    repoRules: identifyRules([
       ...(options.rules ?? []),
       ...fileRules.map((rule): SourcedRule => ({ ...rule, source: "repository" })),
-    ],
+    ]),
     memory: mergeMemory(
       memoryText === undefined ? [] : parseMemory(memoryText),
       options.accountMemory ?? [],
     ),
+    learnings,
+    ...(linked.tasks ? { linkedTasks: linked.tasks } : {}),
+    docSections: docSections(options.projectDocs ?? []),
+    evidence,
     usage,
-    warnings: binaryText ? [binaryText, ...bundled.warnings] : bundled.warnings,
+    warnings: [
+      ...(binaryText ? [binaryText] : []),
+      ...linked.warnings,
+      ...bundled.warnings,
+      ...analyzed.warnings,
+      ...evidence.warnings,
+    ],
   };
 }
 
 async function loadRepoRules(
   read: (path: string) => Promise<string | undefined>,
 ): Promise<RepoRule[]> {
-  const text = await read(REPO_RULES_PATH);
-  return text === undefined ? [] : parseRepoRules(text);
+  const [json, markdown] = await Promise.all([read(REPO_RULES_PATH), read(MARKDOWN_RULES_PATH)]);
+  return [
+    ...(json === undefined ? [] : parseRepoRules(json)),
+    ...(markdown === undefined ? [] : parseMarkdownRules(markdown)),
+  ];
 }
 
 // Review only what changed since the prior review when the platform can

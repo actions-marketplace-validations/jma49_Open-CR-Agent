@@ -33,6 +33,18 @@ const commentSchema = z.object({
 });
 export type IssueComment = z.infer<typeof commentSchema>;
 
+const issueCommentSchema = commentSchema.extend({ issue_url: z.string() });
+
+// A comment on a line of the diff; a reply names its thread's first comment.
+const lineCommentSchema = commentSchema.extend({
+  pull_request_url: z.string(),
+  path: z.string(),
+  line: z.number().nullable().optional(),
+  original_line: z.number().nullable().optional(),
+  in_reply_to_id: z.number().optional(),
+});
+export type LineComment = z.infer<typeof lineCommentSchema>;
+
 export interface ReviewComment {
   path: string;
   line: number;
@@ -48,6 +60,15 @@ export interface CreateReview {
   body: string;
   comments: ReviewComment[];
 }
+
+export interface CheckRun {
+  name: string;
+  status: "in_progress" | "completed";
+  conclusion?: "success" | "neutral" | "cancelled";
+  output: { title: string; summary: string };
+}
+
+const checkRunSchema = z.object({ id: z.number() });
 
 export class GitHubApiError extends OcraError {
   readonly status: number;
@@ -228,7 +249,7 @@ export class GitHubApi {
       })
       .parse(
         await this.graphql(
-          "query($id: ID!) { node(id: $id) { ... on IssueComment { editor { login } } } }",
+          "query($id: ID!) { node(id: $id) { ... on IssueComment { editor { login } } ... on PullRequestReviewComment { editor { login } } } }",
           { id: nodeId },
         ),
       );
@@ -251,12 +272,44 @@ export class GitHubApi {
     return comments;
   }
 
+  async getIssueComment(id: number): Promise<z.infer<typeof issueCommentSchema>> {
+    return issueCommentSchema.parse(await this.request("GET", `/issues/comments/${id}`));
+  }
+
+  async getLineComment(id: number): Promise<LineComment> {
+    return lineCommentSchema.parse(await this.request("GET", `/pulls/comments/${id}`));
+  }
+
+  async listLineComments(number: number): Promise<LineComment[]> {
+    const comments: LineComment[] = [];
+    for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+      const batch = z
+        .array(lineCommentSchema)
+        .parse(await this.request("GET", `/pulls/${number}/comments?per_page=100&page=${page}`));
+      comments.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return comments;
+  }
+
+  async replyToLineComment(number: number, id: number, body: string): Promise<void> {
+    await this.request("POST", `/pulls/${number}/comments/${id}/replies`, { body });
+  }
+
   async createIssueComment(number: number, body: string): Promise<void> {
     await this.request("POST", `/issues/${number}/comments`, { body });
   }
 
   async updateIssueComment(id: number, body: string): Promise<void> {
     await this.request("PATCH", `/issues/comments/${id}`, { body });
+  }
+
+  async createCheckRun(check: CheckRun & { head_sha: string }): Promise<number> {
+    return checkRunSchema.parse(await this.request("POST", "/check-runs", check)).id;
+  }
+
+  async updateCheckRun(id: number, check: CheckRun): Promise<void> {
+    await this.request("PATCH", `/check-runs/${id}`, check);
   }
 
   async createReview(number: number, review: CreateReview): Promise<void> {
@@ -307,7 +360,7 @@ export class GitHubApi {
 
   // GraphQL reports its rate limit as an error in a 200 response, which the
   // HTTP retry does not see; it is retried here the same bounded way.
-  private async graphql(query: string, variables: Record<string, unknown>): Promise<unknown> {
+  async graphql(query: string, variables: Record<string, unknown>): Promise<unknown> {
     const { signal } = this.options;
     const sleep = this.options.sleep ?? ((ms: number) => wait(ms, undefined, { signal }));
     let result: GraphqlResult;
@@ -348,9 +401,29 @@ export class GitHubApi {
       : `${this.baseUrl}/graphql`;
   }
 
-  private request(method: string, path: string, body?: unknown): Promise<unknown> {
+  // The address GitHub links a commit to an account by.
+  async noreplyEmail(login: string): Promise<string> {
+    const url = `${this.baseUrl}/users/${encodeURIComponent(login)}`;
+    const { id } = z
+      .object({ id: z.number() })
+      .parse(await sendWithRetry(this.api, { method: "GET", url, path: "/users/:login" }));
+    const host = new URL(this.baseUrl).hostname.replace(/^api\./, "");
+    return `${id}+${login}@users.noreply.${host}`;
+  }
+
+  // The end of a text answer, a job's log.
+  async tail(path: string, tailBytes: number): Promise<string> {
+    return String(await this.request("GET", path, undefined, { tailBytes }));
+  }
+
+  request(
+    method: string,
+    path: string,
+    body?: unknown,
+    tail: { tailBytes?: number } = {},
+  ): Promise<unknown> {
     const { owner, repo } = this.repository;
     const url = `${this.baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${path}`;
-    return sendWithRetry(this.api, { method, url, path, body });
+    return sendWithRetry(this.api, { method, url, path, body, ...tail });
   }
 }

@@ -11,11 +11,11 @@ import { dirname, join } from "node:path";
 const VERSION = String.raw`\d+\.\d+\.\d+[\w.+-]*`;
 const PINS = [
   new RegExp(String.raw`(@open-cr-agent\/[a-z0-9-]+@)(${VERSION})`, "g"),
-  new RegExp(String.raw`(ghcr\.io\/jma49\/ocra:)(${VERSION})`, "g"),
+  new RegExp(String.raw`(ghcr\.io\/ocrahq\/ocra:)(${VERSION})`, "g"),
 ];
 
 const ACTION_PIN = new RegExp(
-  String.raw`(jma49\/Open-CR-Agent@)([0-9a-f]{40}|<commit>) # v(${VERSION})`,
+  String.raw`(ocrahq\/Open-CR-Agent@)([0-9a-f]{40}|<commit>) # v(${VERSION})`,
   "g",
 );
 

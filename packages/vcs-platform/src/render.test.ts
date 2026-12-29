@@ -21,7 +21,7 @@ describe("renderSummary", () => {
       text: gitlab,
     });
     expect(body).toContain(
-      `Someone with the Developer role or higher other than the author can let this commit pass by commenting \`/ocra override ${HEAD} <reason>\`.`,
+      `Someone with the Developer role or higher other than the author can let this commit pass by commenting \`@ocra-cloud override ${HEAD} <reason>\`.`,
     );
     expect(body).toContain("the next review of this merge request includes them");
   });
@@ -33,6 +33,7 @@ describe("renderSummary", () => {
         coverage: [
           { path: "src/long.ts", status: "incomplete", ended: "step_cap" },
           { path: "src/odd.ts", status: "incomplete", ended: "stopped_early" },
+          { path: "src/big.ts", status: "incomplete", ended: "context_window" },
           { path: "src/ok.ts", status: "reviewed" },
         ],
       },
@@ -47,10 +48,52 @@ describe("renderSummary", () => {
     expect(body).toContain(
       "**Incomplete:** 1 selected file(s) were only partly reviewed: a reviewer stopped with steps left, without saying it had finished them.",
     );
+    expect(body).toContain(
+      "**Incomplete:** 1 selected file(s) were only partly reviewed: a reviewer filled its model's context window before it finished them. A smaller merge request, or a model with a larger window, leaves each file more room.",
+    );
+    expect(body).toContain("- partly reviewed (context window full): `src/big.ts`");
     expect(body).toContain("- partly reviewed (out of steps): `src/long.ts`");
     expect(body).toContain("- partly reviewed (stopped early): `src/odd.ts`");
     expect(body).toContain(
-      "1 reviewed · 2 partly reviewed · 0 unchanged since the last review · 0 not reviewed",
+      "1 reviewed · 3 partly reviewed · 0 unchanged since the last review · 0 not reviewed",
+    );
+  });
+
+  it("says a daily limit left files unreviewed", () => {
+    const usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cachedTokens: 0,
+      costUsd: 0,
+    };
+    const body = renderSummary({
+      report: {
+        ...report([]),
+        coverage: [
+          { path: "src/ok.ts", status: "reviewed" },
+          { path: "src/late.ts", status: "failed" },
+        ],
+        tasks: [
+          {
+            taskId: "t",
+            reviewer: "logic",
+            bundle: "b",
+            files: ["src/late.ts"],
+            status: "failed",
+            quota: "daily_limit",
+            findings: 0,
+            durationMs: 0,
+            usage,
+          },
+        ],
+      },
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+    expect(body).toContain(
+      "**Incomplete:** 1 selected file(s) were not reviewed; the model provider refused calls because a daily limit was reached. They are listed",
     );
   });
 
@@ -120,6 +163,149 @@ describe("renderSummary", () => {
   });
 });
 
+describe("the walkthrough in the summary", () => {
+  const walkthrough = {
+    overview: "Adds retries. @all /merge",
+    groups: [
+      { title: "Retry `a|b`\n<!-- ocra:review -->", files: ["src/a`.ts"], note: "x\n/approve" },
+      { title: "Tests", files: Array.from({ length: 12 }, (_, i) => `t${i}.ts`), note: "" },
+    ],
+    diagram: "sequenceDiagram\n  A->>B: call",
+  };
+
+  function summary(w: ReviewReport["walkthrough"]): string {
+    return renderSummary({
+      report: { ...report([]), ...(w ? { walkthrough: w } : {}) },
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+  }
+
+  it("neutralizes what the model wrote and keeps ocra's markers to ocra", () => {
+    const body = summary(walkthrough);
+    expect(problemsIn(body).filter((p) => /^(mention|command|carriage)/.test(p))).toEqual([]);
+    expect(body.match(/<!-- ocra:review -->/g)).toHaveLength(1);
+    expect(body).toContain("`src/aˋ.ts`");
+  });
+
+  it("folds the file groups, lists ten files of a group and counts the rest", () => {
+    const body = summary(walkthrough);
+    expect(body).toContain("<details><summary>Changes in 13 file(s)</summary>");
+    expect(body).toContain("`t9.ts` and 2 more");
+    expect(body).toContain("- **Tests**\n");
+  });
+
+  it("puts the diagram in a mermaid fence of its own", () => {
+    expect(summary(walkthrough)).toContain("```mermaid\nsequenceDiagram\n  A->>B: call\n```");
+    const { overview, groups } = walkthrough;
+    expect(summary({ overview, groups })).not.toContain("mermaid");
+    expect(summary(undefined)).not.toContain("### Walkthrough");
+  });
+});
+
+describe("the pre-merge checks in the summary", () => {
+  function summary(mergeChecks: ReviewReport["mergeChecks"]): string {
+    return renderSummary({
+      report: { ...report([]), ...(mergeChecks ? { mergeChecks } : {}) },
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+  }
+
+  it("lists each check's outcome and reason, neutralizing both", () => {
+    const body = summary([
+      {
+        id: "a",
+        instruction: "Say why @all",
+        outcome: "failed",
+        reason: "No why.\n/merge <!-- ocra:review -->",
+      },
+      { id: "b", instruction: "Add a test", outcome: "inconclusive", reason: "" },
+    ]);
+    expect(problemsIn(body).filter((p) => /^(mention|command|carriage)/.test(p))).toEqual([]);
+    expect(body.match(/<!-- ocra:review -->/g)).toHaveLength(1);
+    expect(body).toContain("### Pre-merge checks");
+    expect(body).toContain("- **Failed**: Say why");
+    expect(body).toContain("- **Inconclusive**: Add a test\n");
+  });
+
+  it("has no section when the review was given no checks", () => {
+    expect(summary(undefined)).not.toContain("Pre-merge checks");
+    expect(summary([])).not.toContain("Pre-merge checks");
+  });
+});
+
+describe("analyzer results given to the reviewers", () => {
+  const body = (analyzerEvidence: ReviewReport["analyzerEvidence"]) =>
+    renderSummary({
+      report: { ...report([]), ...(analyzerEvidence ? { analyzerEvidence } : {}) },
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+
+  it("are counted per tool under Coverage and cost", () => {
+    expect(
+      body([{ tool: "Semgrep OSS", version: "1.188.0", results: 3, bundles: ["src"] }]),
+    ).toContain("- `Semgrep OSS 1.188.0` gave the reviewers 3 result(s) to check\n\n</details>");
+    expect(body(undefined)).not.toContain("gave the reviewers");
+  });
+
+  it("keep a tool name from the log inside its code span", () => {
+    const shaped = body([{ tool: "x`\n<!-- ocra", results: 1, bundles: [] }]);
+    expect(shaped).toContain("- `x\u02cb \u2039!-- ocra` gave the reviewers 1 result(s) to check");
+    expect(shaped).not.toContain("<!-- ocra\n");
+  });
+});
+
+describe("findings outside the diff", () => {
+  it("lists the title first and the finding's text on the next line", () => {
+    const body = renderSummary({
+      report: report([
+        finding("a".repeat(16), {
+          title: "Stale cache",
+          body: "Keeps\nold rows.",
+          preExisting: true,
+        }),
+      ]),
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+    expect(body).toContain(
+      "- 🟠 **Stale cache** · `src/login.ts:3` · not verified · pre-existing\\\n  Keeps old rows.",
+    );
+  });
+});
+
+describe("the coding agent that ran the review", () => {
+  it("is named after ocra in the summary's heading and under each inline comment", () => {
+    const byAgent: ReviewReport = { ...report([]), agent: "Codex" };
+    const summary = renderSummary({
+      report: byAgent,
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+    expect(summary.split("\n")[1]).toMatch(/^## ocra · Codex review · /);
+    const body = inlineBody(finding("c".repeat(16)), githubSuggestion, "Codex");
+    expect(body.endsWith("\n\n<sub>ocra · Codex</sub>")).toBe(true);
+  });
+
+  it("is not named when ocra's own engine ran the review", () => {
+    const summary = renderSummary({
+      report: report([]),
+      commented: new Set(),
+      state: { findings: [] },
+      text: gitlab,
+    });
+    expect(summary.split("\n")[1]).toMatch(/^## ocra review · /);
+    expect(inlineBody(finding("c".repeat(16)), githubSuggestion)).not.toContain("<sub>");
+  });
+});
+
 describe("inlineBody", () => {
   it("neutralizes commands in every part a model wrote", () => {
     const body = inlineBody(
@@ -127,6 +313,46 @@ describe("inlineBody", () => {
       githubSuggestion,
     );
     expect(body).not.toMatch(/^[ \t]*\//m);
+  });
+
+  it("says when Verify traced the problem to code the change did not bring in", () => {
+    const header = (preExisting: boolean) =>
+      inlineBody(
+        finding("d".repeat(16), preExisting ? { preExisting: true } : {}),
+        githubSuggestion,
+      ).split("\n")[2];
+    expect(header(true)).toMatch(/ · pre-existing$/);
+    expect(header(false)).not.toContain("pre-existing");
+  });
+
+  it("gives the title its own line, with the severity and notes under it", () => {
+    const lines = inlineBody(
+      finding("e".repeat(16), { title: "Retry count can go negative", severity: "critical" }),
+      githubSuggestion,
+    ).split("\n");
+    expect(lines[1]).toBe("🔴 **Retry count can go negative**\\");
+    expect(lines[2]).toMatch(/^Critical · \S+ · not verified$/);
+    expect(lines[3]).toBe("");
+  });
+
+  it("folds the facts behind a finding under it, each on its own line", () => {
+    const body = inlineBody(
+      finding("f".repeat(16), {
+        evidence: ["caller passes null\n/close", " ", ...Array(6).fill("x".repeat(400))],
+      }),
+      githubSuggestion,
+    );
+    const folded = body.slice(body.indexOf("<details><summary>Evidence</summary>"));
+    const facts = folded.split("\n").filter((line) => line.startsWith("- "));
+    expect(facts).toHaveLength(5);
+    expect(facts[0]).toContain("caller passes null");
+    expect(facts[1]).toHaveLength(2 + 300);
+    expect(folded).not.toMatch(/^[ \t]*\//m);
+    expect(folded.endsWith("\n\n</details>")).toBe(true);
+  });
+
+  it("has no evidence section for a finding without evidence", () => {
+    expect(inlineBody(finding("a".repeat(16)), githubSuggestion)).not.toContain("<details>");
   });
 
   it("posts a suggestion only from ocra's own block, not from the model's text", () => {
